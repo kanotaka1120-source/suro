@@ -1,0 +1,1868 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="スロ天DB">
+  <meta name="theme-color" content="#5e35b1">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <title>🎰 スロ天DB</title>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin="anonymous"></script>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{background:#f0f0f0;font-family:"Hiragino Sans","Noto Sans JP",sans-serif}
+    #loading{display:flex;flex-direction:column;align-items:center;
+      justify-content:center;height:100vh;gap:16px;color:#555;font-size:15px}
+    .sp{width:40px;height:40px;border:4px solid #ddd;border-top-color:#5e35b1;
+      border-radius:50%;animation:spin .8s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+  </style>
+</head>
+<body>
+<div id="loading"><div class="sp"></div><div>スロ天DB 起動中…</div></div>
+<div id="root" style="display:none"></div>
+<script>
+window.storage={
+  get:async function(k){
+    var v=localStorage.getItem(k);
+    if(v===null)throw new Error('not found');
+    return{key:k,value:v};
+  },
+  set:async function(k,v){
+    try{localStorage.setItem(k,String(v));return{key:k,value:v};}
+    catch(e){return null;}
+  },
+  delete:async function(k){
+    localStorage.removeItem(k);return{key:k,deleted:true};
+  },
+  list:async function(prefix){
+    var keys=Object.keys(localStorage).filter(function(k){
+      return!prefix||k.startsWith(prefix);
+    });
+    return{keys:keys};
+  }
+};
+</script>
+<script>
+var useState=React.useState;
+var useEffect=React.useEffect;
+var useMemo=React.useMemo;
+var useRef=React.useRef;
+
+const STD_AXES = [
+  { label:"分類", options:["AT間天井期待値"] },
+  { label:"状態", options:["設定変更後","据え置き"] },
+];
+
+const HOKUTO_STRATEGIES = [
+  {
+    id:"shutter", title:"シャッター狙い", rating:5,
+    desc:"ゾーン外でのシャッター作動（前兆演出）で896G以内のAT当選が濃厚。AT終了後も0Gから継続できる最優秀の打ち方。\n\n対象ゾーン（各ゾーン前後8G）:\n① 32〜48G　② 160〜176G　③ 288〜304G　④ 416〜432G　⑤ 480〜496G\n\n有利区間差枚が高くても、ゾーン外シャッター非発生時は896G以上濃厚なため有利区間切れ狙いは不可。",
+    targets:[
+      {label:"AT後",    value:"0〜490G"},
+      {label:"設定変更後",value:"0〜490G"},
+    ],
+    yameDoki:"ゾーン外でシャッター非発生時は即やめ（AT間天井狙い・規定あべし狙い・示唆演出狙いに該当する場合は続行）。",
+  },
+  {
+    id:"tenjo", title:"AT間天井狙い", rating:4,
+    desc:"最大天井: 通常1536G / 設定変更後1280G（短縮）。伝承モード中は各狙い目ボーダーを下げることが可能。\n\n※シャッター不明時の設定変更後はシャッター狙いも並行確認。",
+    targets:[
+      {label:"AT後　シャッターなし",    value:"864G〜"},
+      {label:"AT後　シャッターあり",    value:"0G〜"},
+      {label:"AT後　シャッター不明",    value:"660G〜"},
+      {label:"設定変更後　シャッターなし",value:"704G〜"},
+      {label:"設定変更後　シャッターあり",value:"0G〜"},
+      {label:"設定変更後　シャッター不明",value:"416G〜 ※"},
+    ],
+    yameDoki:"AT当選まで打ち、AT当選時のやめどきを参照。",
+  },
+  {
+    id:"kitei", title:"規定あべし狙い", rating:3,
+    desc:"シャッター狙い時に496Gまで前兆確認できなかった場合、576Gゾーン終了までフォロー推奨。",
+    targets:[
+      {label:"AT後　シャッター不明",    value:"496G〜"},
+      {label:"設定変更後　シャッターなし",value:"狙えない"},
+      {label:"設定変更後　シャッターあり",value:"AT間天井狙いへ"},
+      {label:"設定変更後　シャッター不明",value:"AT間天井狙いへ"},
+    ],
+    yameDoki:"576Gまで打ち、AT非当選時はその時点でやめ（他狙い目該当時は続行）。",
+  },
+  {
+    id:"tenge", title:"天撃後狙い", rating:3,
+    desc:"上位CZ「天撃」失敗後は128G以内当選濃厚。\n液晶左上のあべし数が赤色に変化するため視認可能。\n天撃後の上位AT「裏闘神演舞」当選率10%以上。",
+    targets:[
+      {label:"天撃失敗後", value:"128G以内濃厚・AT当選まで継続"},
+    ],
+    yameDoki:"AT当選まで打ち続行。",
+  },
+  {
+    id:"shiji", title:"示唆演出狙い", rating:3,
+    desc:"【狙い目①】あべし数が赤色 → 128G以内濃厚\n【狙い目②】天破の刻中の赤帯 / 枠ランプ③金点灯 → 残り300G以内濃厚\n【狙い目③】枠ランプ①白点滅・水色+白流れ等 → 高信頼度（単体で狙い目成立）\n【狙い目④】枠ランプ①黄緑/金/紫 点灯 → 896G以内（通常B以上）濃厚\n         枠ランプ①黄緑/金/紫 点滅 → 576G以内（通常C以上）濃厚",
+    targets:[],
+    yameDoki:"AT当選まで打ち続行。",
+  },
+  {
+    id:"yameDoki", title:"やめどき", rating:0,
+    desc:"▶ AT「闘神演舞」終了後\n  ① 通常転落後に必ずシャッター狙い（0〜40G）を確認\n  ② 上位AT「裏闘神演舞」突入・天撃当選時 → 天撃やめどき参照\n\n▶ 上位CZ「天撃」当選時\n  成功 → 上位AT終了後も天撃へ移行するため本項目を再度参照\n  失敗 → 128G以内当選濃厚のためAT当選まで継続",
+    targets:[
+      {label:"AT「闘神演舞」後",  value:"シャッター確認後やめ"},
+      {label:"天撃失敗後",       value:"128G以内濃厚・継続"},
+      {label:"天撃成功→上位AT後", value:"天撃を再度確認"},
+    ],
+    yameDoki:"",
+  },
+];
+
+const MACHINES = [
+  {
+    id:"hokuto_tensei2", name:"L北斗の拳 転生の章2", kana:"えるほくとのけんてんせいのしょうつー",
+    maker:"サミー", type:"AT", isSmaSlo:true, tenjo:1536, junzo:8.0, kaiwaari6:112.8,
+    tags:["スマスロ","人気","新台","周期天井"],
+    nerai:"天井1536あべし（設定変更後1280あべし）。シャッター有りはどの状態でも0あべしからプラス。シャッター無しはAT後864あべし〜・設定変更後704あべし〜から。シャッター不問はAT後660あべし〜・設定変更後416あべし〜。",
+    defaultStrategies:[
+      {id:"shutter",title:"シャッター狙い",rating:5,
+       desc:"本機種は32〜48/160〜176/288〜304/416〜432/480〜496あべしでゲーム数前兆(シャッター作動など)が発生すると896あべし以内のAT当選が濃厚。\n\nAT後・設定変更後ともに0〜490あべしで打ち始め、ゾーン外のシャッター作動を確認→AT当選まで続行。非発生時はその時点でやめ。",
+       targets:[
+         {label:"AT後",value:"0〜490あべし"},
+         {label:"設定変更後",value:"0〜490あべし"},
+       ],
+       yameDoki:"シャッター非発生時やめ。ただしAT間天井・規定あべし・示唆演出狙い該当時は続行。"},
+      {id:"tenjo",title:"AT間天井狙い",rating:4,
+       desc:"AT後シャッター有り→0あべしから / シャッター無し→864あべしから / シャッター不明→660あべしから\n設定変更後シャッター有り→0あべしから / シャッター無し→704あべしから / シャッター不明→416あべしから\n\n天井は最大1536あべし（設定変更後1280あべし）",
+       targets:[
+         {label:"AT後 シャッター有り",value:"0あべしから"},
+         {label:"AT後 シャッター無し",value:"864あべしから"},
+         {label:"設定変更後 シャッター有り",value:"0あべしから"},
+         {label:"設定変更後 シャッター無し",value:"704あべしから"},
+       ],
+       yameDoki:"AT当選まで打ちAT当選時のやめどきを参照。"},
+      {id:"kitei",title:"規定あべし狙い",rating:3,
+       desc:"576あべしゾーンフォロー狙い。496あべしまでのシャッター有無が確認できなかった場合、576あべしゾーン終了まで続行推奨。",
+       targets:[{label:"AT後/設定変更後 シャッター不明",value:"496あべしから576あべしまで"}],
+       yameDoki:"576あべし到達後、前兆なし確認後やめ。"},
+      {id:"tenge",title:"天撃(上位AT)後狙い",rating:3,
+       desc:"上位AT終了後は必ず「天撃」移行。失敗時は128あべし以内当選濃厚（液晶左上あべし数が赤色に変化）。天撃後の当選は上位AT当選率10%以上。",
+       targets:[{label:"天撃失敗後（あべし赤色）",value:"128あべし以内濃厚 → AT当選まで"}],
+       yameDoki:"AT当選まで。AT当選時はやめどき詳細参照。"},
+      {id:"shiji",title:"示唆演出狙い",rating:3,
+       desc:"①あべし数赤→128あべし以内濃厚\n②天破の刻中の帯赤・筐体枠ランプ③金点灯→規定あべしまで残り300以内濃厚\n③筐体枠ランプ①白点滅/水色+上白流れ→高確率でAT近い\n④黄緑/金/紫点灯→896あべし以内(通常B以上)濃厚",
+       targets:[
+         {label:"あべし数赤色",value:"128あべし以内濃厚 → AT当選まで"},
+         {label:"枠ランプ白点滅/水色",value:"特定あべし以内AT期待大 → フォロー"},
+       ],
+       yameDoki:"AT当選まで。"},
+      {id:"yameDoki",title:"やめどき注意（天破の刻・伝承モード示唆）",rating:0,
+       desc:"ゾーン外シャッター未確認・高確/天破前兆/AT前兆示唆が出た台はすぐやめず約20G様子見。宝玉ランプ白/紫点滅→伝承モード滞在またはAT本前兆濃厚。LEDランプ白高速点滅→天破の刻orAT前兆示唆。",
+       targets:[{label:"宝玉ランプ点滅/LEDランプ異常",value:"20G程度回して天破の刻確認後やめ"}],
+       yameDoki:"天破の刻未突入確認後やめ。"},
+    ],
+    conditionAxes:[
+      {label:"分類",      options:["AT間天井期待値"]},
+      {label:"状態",      options:["AT後","設定変更後"]},
+      {label:"シャッター",options:["シャッター有り","シャッター不問","シャッター無し"]},
+    ],
+    datasets:{
+      "AT後":{
+        "シャッター有り":[
+          {g:0,  hr:"1/277",ev:2400, rate:109.5,time:32,jikyu:4557, s:14596},
+          {g:32, hr:"1/271",ev:2683, rate:110.7,time:31,jikyu:5140, s:14651},
+          {g:64, hr:"1/257",ev:3050, rate:112.7,time:30,jikyu:6073, s:14461},
+          {g:96, hr:"1/240",ev:3631, rate:115.7,time:29,jikyu:7537, s:14448},
+          {g:128,hr:"1/247",ev:3677, rate:115.5,time:30,jikyu:7433, s:14147},
+          {g:160,hr:"1/233",ev:4144, rate:118.0,time:29,jikyu:8660, s:13913},
+          {g:192,hr:"1/217",ev:4687, rate:121.3,time:27,jikyu:10238,s:13975},
+          {g:224,hr:"1/194",ev:5408, rate:126.2,time:26,jikyu:12595,s:13954},
+          {g:256,hr:"1/280",ev:2670, rate:110.4,time:32,jikyu:4971, s:11409},
+          {g:288,hr:"1/263",ev:3227, rate:113.0,time:31,jikyu:6264, s:11418},
+          {g:320,hr:"1/246",ev:3769, rate:115.9,time:30,jikyu:7631, s:11589},
+          {g:352,hr:"1/228",ev:4323, rate:119.1,time:28,jikyu:9157, s:11523},
+          {g:384,hr:"1/224",ev:4447, rate:119.8,time:28,jikyu:9516, s:11071},
+          {g:416,hr:"1/206",ev:5034, rate:123.6,time:27,jikyu:11334,s:11168},
+          {g:448,hr:"1/192",ev:5471, rate:126.7,time:26,jikyu:12814,s:11038},
+          {g:480,hr:"1/171",ev:6131, rate:131.9,time:24,jikyu:15293,s:11066},
+          {g:512,hr:"1/154",ev:6675, rate:136.6,time:23,jikyu:17589,s:11021},
+          {g:544,hr:"1/134",ev:7321, rate:143.1,time:21,jikyu:20679,s:11076},
+          {g:576,hr:"1/193",ev:5437, rate:126.4,time:26,jikyu:12695,s:8082},
+          {g:608,hr:"1/175",ev:6024, rate:131.0,time:24,jikyu:14870,s:8035},
+        ],
+        "シャッター不問":[
+          {g:0,  hr:"1/409",ev:-1693,rate:94.9,time:42,jikyu:-2443,s:21500},
+          {g:32, hr:"1/400",ev:-1346,rate:95.9,time:41,jikyu:-1967,s:21500},
+          {g:64, hr:"1/392",ev:-1133,rate:96.5,time:40,jikyu:-1685,s:21500},
+          {g:96, hr:"1/378",ev:-647, rate:97.9,time:39,jikyu:-987, s:21500},
+          {g:128,hr:"1/384",ev:-668, rate:97.9,time:40,jikyu:-1003,s:21500},
+          {g:160,hr:"1/375",ev:-339, rate:98.9,time:39,jikyu:-517, s:21500},
+          {g:192,hr:"1/359",ev:159,  rate:100.5,time:38,jikyu:251, s:21500},
+          {g:224,hr:"1/340",ev:775,  rate:102.6,time:37,jikyu:1267,s:21500},
+          {g:256,hr:"1/429",ev:-2064,rate:94.1,time:43,jikyu:-2853,s:21500},
+          {g:288,hr:"1/412",ev:-1511,rate:95.5,time:42,jikyu:-2153,s:21500},
+          {g:320,hr:"1/394",ev:-955, rate:97.1,time:41,jikyu:-1405,s:21500},
+          {g:352,hr:"1/380",ev:-489, rate:98.5,time:40,jikyu:-740, s:21500},
+          {g:384,hr:"1/377",ev:-405, rate:98.7,time:39,jikyu:-616, s:21500},
+          {g:416,hr:"1/362",ev:78,   rate:100.3,time:38,jikyu:122, s:21500},
+          {g:448,hr:"1/348",ev:519,  rate:101.7,time:37,jikyu:834, s:21500},
+          {g:480,hr:"1/330",ev:1090, rate:103.8,time:36,jikyu:1818,s:21500},
+          {g:512,hr:"1/318",ev:1482, rate:105.3,time:35,jikyu:2537,s:21500},
+          {g:544,hr:"1/298",ev:2115, rate:107.9,time:34,jikyu:3783,s:21500},
+          {g:576,hr:"1/358",ev:216,  rate:100.7,time:38,jikyu:340, s:21500},
+          {g:608,hr:"1/343",ev:668,  rate:102.3,time:37,jikyu:1085,s:21500},
+        ],
+        "シャッター無し":[
+          {g:0,  hr:"1/687",ev:-10346,rate:79.4,time:63,jikyu:-9903,s:6904},
+          {g:32, hr:"1/676",ev:-9964, rate:79.9,time:62,jikyu:-9666,s:6849},
+          {g:64, hr:"1/669",ev:-9728, rate:80.2,time:61,jikyu:-9515,s:7039},
+          {g:96, hr:"1/660",ev:-9412, rate:80.6,time:61,jikyu:-9309,s:7052},
+          {g:128,hr:"1/648",ev:-9028, rate:81.1,time:60,jikyu:-9060,s:7353},
+          {g:160,hr:"1/634",ev:-8559, rate:81.8,time:59,jikyu:-8745,s:7587},
+          {g:192,hr:"1/624",ev:-8249, rate:82.2,time:58,jikyu:-8529,s:7525},
+          {g:224,hr:"1/610",ev:-7792, rate:82.9,time:57,jikyu:-8209,s:7546},
+          {g:256,hr:"1/598",ev:-7417, rate:83.5,time:56,jikyu:-7938,s:10091},
+          {g:288,hr:"1/581",ev:-6878, rate:84.3,time:55,jikyu:-7532,s:10082},
+          {g:320,hr:"1/568",ev:-6479, rate:85.0,time:54,jikyu:-7220,s:9911},
+          {g:352,hr:"1/555",ev:-6048, rate:85.7,time:53,jikyu:-6869,s:9977},
+          {g:384,hr:"1/539",ev:-5556, rate:86.6,time:52,jikyu:-6452,s:10429},
+          {g:416,hr:"1/531",ev:-5278, rate:87.1,time:51,jikyu:-6209,s:10332},
+          {g:448,hr:"1/513",ev:-4705, rate:88.2,time:50,jikyu:-5686,s:10462},
+          {g:480,hr:"1/498",ev:-4257, rate:89.1,time:49,jikyu:-5256,s:10434},
+          {g:512,hr:"1/490",ev:-3981, rate:89.6,time:48,jikyu:-4982,s:10479},
+          {g:544,hr:"1/472",ev:-3417, rate:90.8,time:47,jikyu:-4398,s:10424},
+          {g:576,hr:"1/457",ev:-2929, rate:91.9,time:45,jikyu:-3866,s:13418},
+          {g:608,hr:"1/444",ev:-2528, rate:92.9,time:45,jikyu:-3408,s:13465},
+        ],
+      },
+      "設定変更後":{
+        "シャッター有り":[
+          {g:0,  hr:"1/265",ev:3185, rate:112.8,time:31,jikyu:6138, s:15176},
+          {g:32, hr:"1/253",ev:3553, rate:114.7,time:30,jikyu:7043, s:15324},
+          {g:64, hr:"1/240",ev:3960, rate:116.9,time:29,jikyu:8110, s:15169},
+          {g:96, hr:"1/223",ev:4516, rate:120.2,time:28,jikyu:9682, s:15293},
+          {g:128,hr:"1/234",ev:4157, rate:118.0,time:29,jikyu:8650, s:14593},
+          {g:160,hr:"1/215",ev:4764, rate:121.7,time:27,jikyu:10432,s:14661},
+          {g:192,hr:"1/195",ev:5403, rate:126.1,time:26,jikyu:12520,s:14708},
+          {g:224,hr:"1/176",ev:6007, rate:130.7,time:24,jikyu:14733,s:14634},
+          {g:256,hr:"1/264",ev:3203, rate:112.9,time:31,jikyu:6180, s:11885},
+          {g:288,hr:"1/250",ev:3672, rate:115.3,time:30,jikyu:7349, s:11890},
+          {g:320,hr:"1/233",ev:4182, rate:118.2,time:29,jikyu:8720, s:11791},
+          {g:352,hr:"1/217",ev:4713, rate:121.4,time:28,jikyu:10274,s:11773},
+          {g:384,hr:"1/211",ev:4898, rate:122.6,time:27,jikyu:10849,s:11504},
+          {g:416,hr:"1/192",ev:5495, rate:126.8,time:26,jikyu:12842,s:11486},
+          {g:448,hr:"1/176",ev:5994, rate:130.6,time:24,jikyu:14680,s:11488},
+          {g:480,hr:"1/160",ev:6502, rate:134.9,time:23,jikyu:16746,s:11517},
+          {g:512,hr:"1/140",ev:7148, rate:141.0,time:22,jikyu:19701,s:11378},
+          {g:544,hr:"1/119",ev:7827, rate:148.5,time:20,jikyu:23288,s:11312},
+          {g:576,hr:"1/192",ev:5508, rate:126.8,time:26,jikyu:12887,s:7645},
+          {g:608,hr:"1/175",ev:6044, rate:131.0,time:24,jikyu:14877,s:7557},
+          {g:640,hr:"1/157",ev:6609, rate:135.8,time:23,jikyu:17207,s:7584},
+          {g:672,hr:"1/140",ev:7149, rate:141.1,time:22,jikyu:19707,s:2813},
+          {g:704,hr:"1/121",ev:7762, rate:147.8,time:20,jikyu:22920,s:2832},
+          {g:736,hr:"1/103",ev:8337, rate:155.0,time:19,jikyu:26385,s:2798},
+          {g:768,hr:"1/99", ev:8460, rate:156.6,time:19,jikyu:27186,s:2405},
+          {g:800,hr:"1/78", ev:9112, rate:166.5,time:17,jikyu:31914,s:2416},
+          {g:832,hr:"1/57", ev:9786, rate:178.7,time:16,jikyu:37790,s:2311},
+          {g:864,hr:"1/30", ev:10648,rate:198.6,time:13,jikyu:47328,s:2354},
+        ],
+        "シャッター不問":[
+          {g:0,  hr:"1/368",ev:-90,  rate:99.7,time:39,jikyu:-139, s:21300},
+          {g:32, hr:"1/355",ev:333,  rate:101.1,time:38,jikyu:528, s:21300},
+          {g:64, hr:"1/347",ev:590,  rate:102.0,time:37,jikyu:950, s:21300},
+          {g:96, hr:"1/327",ev:1218, rate:104.3,time:36,jikyu:2042,s:21300},
+          {g:128,hr:"1/341",ev:779,  rate:102.6,time:37,jikyu:1270,s:21300},
+          {g:160,hr:"1/325",ev:1286, rate:104.5,time:36,jikyu:2167,s:21300},
+          {g:192,hr:"1/306",ev:1886, rate:106.9,time:34,jikyu:3309,s:21300},
+          {g:224,hr:"1/289",ev:2418, rate:109.2,time:33,jikyu:4403,s:21300},
+          {g:256,hr:"1/380",ev:-475, rate:98.5,time:40,jikyu:-717, s:21300},
+          {g:288,hr:"1/364",ev:29,   rate:100.1,time:39,jikyu:44,  s:21300},
+          {g:320,hr:"1/352",ev:427,  rate:101.4,time:38,jikyu:681, s:21300},
+          {g:352,hr:"1/338",ev:879,  rate:103.0,time:37,jikyu:1442,s:21300},
+          {g:384,hr:"1/329",ev:1162, rate:104.0,time:36,jikyu:1942,s:21300},
+          {g:416,hr:"1/315",ev:1598, rate:105.7,time:35,jikyu:2749,s:21300},
+          {g:448,hr:"1/299",ev:2106, rate:107.8,time:34,jikyu:3752,s:21300},
+          {g:480,hr:"1/282",ev:2635, rate:110.2,time:32,jikyu:4874,s:21300},
+          {g:512,hr:"1/267",ev:3108, rate:112.4,time:31,jikyu:5955,s:21300},
+          {g:544,hr:"1/249",ev:3683, rate:115.4,time:30,jikyu:7376,s:21300},
+          {g:576,hr:"1/313",ev:1650, rate:105.9,time:35,jikyu:2847,s:21300},
+          {g:608,hr:"1/298",ev:2140, rate:108.0,time:34,jikyu:3822,s:21300},
+          {g:640,hr:"1/280",ev:2705, rate:110.5,time:32,jikyu:5031,s:21300},
+          {g:672,hr:"1/264",ev:3203, rate:112.9,time:31,jikyu:6180,s:7900},
+          {g:704,hr:"1/248",ev:3725, rate:115.6,time:30,jikyu:7486,s:7900},
+          {g:736,hr:"1/231",ev:4254, rate:118.6,time:29,jikyu:8922,s:7900},
+          {g:768,hr:"1/230",ev:4307, rate:118.9,time:28,jikyu:9074,s:7900},
+          {g:800,hr:"1/212",ev:4865, rate:122.4,time:27,jikyu:10746,s:7900},
+          {g:832,hr:"1/198",ev:5306, rate:125.4,time:26,jikyu:12186,s:7900},
+          {g:864,hr:"1/177",ev:5989, rate:130.5,time:25,jikyu:14663,s:7900},
+          {g:896,hr:"1/217",ev:4715, rate:121.4,time:28,jikyu:10282,s:7900},
+          {g:928,hr:"1/200",ev:5240, rate:124.9,time:26,jikyu:11965,s:7900},
+          {g:960,hr:"1/187",ev:5669, rate:128.0,time:25,jikyu:13464,s:7900},
+          {g:992,hr:"1/169",ev:6232, rate:132.5,time:24,jikyu:15622,s:7900},
+          {g:1024,hr:"1/164",ev:6374,rate:133.8,time:24,jikyu:16208,s:7900},
+          {g:1056,hr:"1/145",ev:6998,rate:139.5,time:22,jikyu:18980,s:7900},
+          {g:1088,hr:"1/129",ev:7494,rate:144.7,time:21,jikyu:21461,s:7900},
+          {g:1120,hr:"1/110",ev:8104,rate:151.9,time:20,jikyu:24920,s:7900},
+          {g:1152,hr:"1/99", ev:8436,rate:156.3,time:19,jikyu:27032,s:7900},
+          {g:1184,hr:"1/78", ev:9124,rate:166.7,time:17,jikyu:32010,s:7900},
+          {g:1216,hr:"1/57", ev:9790,rate:178.8,time:16,jikyu:37832,s:7900},
+        ],
+        "シャッター無し":[
+          {g:0,  hr:"1/624",ev:-8204, rate:82.3,time:58,jikyu:-8482,s:6124},
+          {g:32, hr:"1/615",ev:-7921, rate:82.7,time:57,jikyu:-8284,s:5976},
+          {g:64, hr:"1/609",ev:-7748, rate:83.0,time:57,jikyu:-8161,s:6131},
+          {g:96, hr:"1/591",ev:-7179, rate:83.9,time:56,jikyu:-7745,s:6007},
+          {g:128,hr:"1/572",ev:-6569, rate:84.8,time:54,jikyu:-7275,s:6707},
+          {g:160,hr:"1/567",ev:-6394, rate:85.1,time:54,jikyu:-7136,s:6639},
+          {g:192,hr:"1/553",ev:-5960, rate:85.9,time:53,jikyu:-6781,s:6592},
+          {g:224,hr:"1/537",ev:-5462, rate:86.8,time:52,jikyu:-6356,s:6666},
+          {g:256,hr:"1/526",ev:-5118, rate:87.4,time:51,jikyu:-6051,s:9415},
+          {g:288,hr:"1/509",ev:-4575, rate:88.4,time:49,jikyu:-5550,s:9410},
+          {g:320,hr:"1/498",ev:-4229, rate:89.1,time:49,jikyu:-5216,s:9509},
+          {g:352,hr:"1/487",ev:-3859, rate:89.9,time:48,jikyu:-4846,s:9527},
+          {g:384,hr:"1/467",ev:-3224, rate:91.3,time:46,jikyu:-4181,s:9796},
+          {g:416,hr:"1/459",ev:-2964, rate:91.9,time:46,jikyu:-3894,s:9814},
+          {g:448,hr:"1/442",ev:-2445, rate:93.1,time:44,jikyu:-3302,s:9812},
+          {g:480,hr:"1/426",ev:-1918, rate:94.4,time:43,jikyu:-2664,s:9783},
+          {g:512,hr:"1/413",ev:-1525, rate:95.5,time:42,jikyu:-2165,s:9922},
+          {g:544,hr:"1/397",ev:-1011, rate:96.9,time:41,jikyu:-1477,s:9988},
+          {g:576,hr:"1/381",ev:-511,  rate:98.4,time:40,jikyu:-769, s:13655},
+          {g:608,hr:"1/365",ev:-7,    rate:100.0,time:39,jikyu:-10, s:13743},
+        ],
+      },
+    },
+  },
+  {
+    id:"hokuto", name:"スマスロ北斗の拳", kana:"すますろほくとのけん",
+    maker:"サミー", type:"AT", isSmaSlo:true, tenjo:1300, junzo:8.0, kaiwaari6:112.0,
+    tags:["スマスロ","人気","高純増","差枚狙い"],
+    nerai:"通常天井1300G、設定変更後は832G。当日の有利区間差枚によって狙い目Gが変わる。設定変更後は100G〜。AT終了後は必ず天国モード判別を実施。",
+    conditionAxes:[
+      {label:"分類",   options:["AT間天井期待値"]},
+      {label:"状態",   options:["通常","設定変更後"]},
+      {label:"当日差枚",options:["不問","0〜499枚","500〜999枚","-1〜-500枚","-501〜-1000枚","-1001〜-1500枚"]},
+    ],
+    defaultStrategies:[
+      {
+        id:"tenjo",title:"AT間天井狙い",rating:5,
+        desc:"大量実戦値上、天井狙いは当日の有利区間差枚によって期待値が上下します。\n設定変更時は天井が832Gとなり（通常1300G）、到達時は最大天井と同じく継続率が優遇されます。\n\n【重要】当日差枚を必ず確認してから着席判断してください。",
+        targets:[
+          {label:"差枚非考慮（通常）", value:"550G〜"},
+          {label:"-1001〜-1500枚",    value:"600G〜"},
+          {label:"-501〜-1000枚",     value:"530G〜"},
+          {label:"-1〜-500枚",        value:"520G〜"},
+          {label:"0〜499枚",          value:"510G〜"},
+          {label:"500〜999枚",        value:"560G〜"},
+          {label:"1000〜1499枚",      value:"620G〜"},
+          {label:"設定変更後",         value:"100G〜"},
+        ],
+        yameDoki:"AT当選まで打ち、AT後はAT終了後の天国モード狙いを参照。",
+      },
+      {
+        id:"tenkok",title:"AT終了後の天国モード狙い",rating:5,
+        desc:"AT終了後10G以内かつ、以下のいずれかに該当する台を狙う:\n\n①直近の有利区間差枚が±0枚以下\n②北斗カウンター非作動中かつ、ジャギステージに滞在\n③北斗カウンターチェリー作動中\n\nモード判別は20G程度回して判断。地獄モード示唆（第一停止+アクション）やリプレイが合計3回出現したらやめ。",
+        targets:[
+          {label:"AT終了後10G以内",value:"上記条件該当台"},
+          {label:"天国濃厚演出後", value:"地獄示唆頻出まで続行"},
+        ],
+        yameDoki:"20G回し、天国モード示唆演出無しでやめ。地獄モード示唆+リプレイ合計3回でやめ。",
+      },
+      {
+        id:"raou",title:"ラオウ昇天後1G連",rating:0,
+        desc:"前回AT終了時にラオウ昇天が発生かつ、AT終了後0Gの台。\nバトルボーナス20連以降のAT終了時はラオウ昇天演出が発生。昇天中は1G連抽選をしているため必ず確認。",
+        targets:[{label:"ラオウ昇天発生後0G台",value:"1G回して1G連確認"}],
+        yameDoki:"1G回して1G連を確認し、AT非当選だった場合はAT終了後の天国モード狙いを参照。",
+      },
+    ],
+    datasets:{
+      "通常":{
+        "不問":[
+          {g:0,  hr:"1/384",ev:-632, rate:98.0,time:40,jikyu:-939, s:176343},
+          {g:50, hr:"1/405",ev:-1075,rate:96.8,time:42,jikyu:-1534,s:148285},
+          {g:100,hr:"1/404",ev:-934, rate:97.2,time:42,jikyu:-1329,s:128567},
+          {g:150,hr:"1/401",ev:-746, rate:97.8,time:42,jikyu:-1064,s:112202},
+          {g:200,hr:"1/397",ev:-508, rate:98.5,time:42,jikyu:-726, s:97855},
+          {g:250,hr:"1/393",ev:-243, rate:99.3,time:42,jikyu:-348, s:85368},
+          {g:300,hr:"1/390",ev:-10,  rate:99.9,time:42,jikyu:-15,  s:73984},
+          {g:350,hr:"1/387",ev:212,  rate:100.6,time:42,jikyu:303,  s:64053},
+          {g:400,hr:"1/382",ev:515,  rate:101.5,time:42,jikyu:739,  s:55833},
+          {g:450,hr:"1/376",ev:866,  rate:102.6,time:42,jikyu:1249, s:48670},
+          {g:500,hr:"1/367",ev:1264, rate:103.8,time:41,jikyu:1835, s:42506},
+          {g:550,hr:"1/359",ev:1657, rate:105.1,time:41,jikyu:2427, s:37042},
+          {g:600,hr:"1/349",ev:2156, rate:106.6,time:41,jikyu:3186, s:32304},
+          {g:650,hr:"1/339",ev:2657, rate:108.3,time:40,jikyu:3967, s:28101},
+          {g:700,hr:"1/326",ev:3225, rate:110.2,time:40,jikyu:4885, s:24510},
+          {g:750,hr:"1/311",ev:3930, rate:112.6,time:39,jikyu:6049, s:21395},
+          {g:800,hr:"1/303",ev:4367, rate:114.1,time:39,jikyu:6749, s:18012},
+          {g:850,hr:"1/301",ev:4660, rate:114.9,time:39,jikyu:7174, s:14938},
+          {g:900,hr:"1/284",ev:5446, rate:117.8,time:38,jikyu:8528, s:12935},
+          {g:950,hr:"1/264",ev:6383, rate:121.3,time:37,jikyu:10240,s:11272},
+        ],
+        "0〜499枚":[
+          {g:0,  hr:"1/386",ev:-1021,rate:96.8,time:40,jikyu:-1531,s:26615},
+          {g:50, hr:"1/405",ev:-1361,rate:95.9,time:42,jikyu:-1962,s:22480},
+          {g:100,hr:"1/404",ev:-1166,rate:96.5,time:42,jikyu:-1673,s:19481},
+          {g:150,hr:"1/400",ev:-897, rate:97.3,time:42,jikyu:-1291,s:17062},
+          {g:200,hr:"1/396",ev:-554, rate:98.3,time:42,jikyu:-795, s:14862},
+          {g:250,hr:"1/391",ev:-195, rate:99.4,time:42,jikyu:-281, s:12988},
+          {g:300,hr:"1/388",ev:93,   rate:100.2,time:42,jikyu:133,  s:11248},
+          {g:350,hr:"1/388",ev:348,  rate:101.0,time:42,jikyu:494,  s:9671},
+          {g:400,hr:"1/382",ev:725,  rate:102.2,time:42,jikyu:1033, s:8440},
+          {g:450,hr:"1/375",ev:1099, rate:103.3,time:42,jikyu:1574, s:7367},
+          {g:500,hr:"1/369",ev:1557, rate:104.6,time:42,jikyu:2230, s:6399},
+          {g:550,hr:"1/359",ev:1975, rate:106.0,time:41,jikyu:2859, s:5593},
+          {g:600,hr:"1/347",ev:2571, rate:107.8,time:41,jikyu:3765, s:4915},
+          {g:650,hr:"1/338",ev:3085, rate:109.5,time:41,jikyu:4549, s:4258},
+          {g:700,hr:"1/327",ev:3754, rate:111.6,time:40,jikyu:5568, s:3690},
+          {g:750,hr:"1/313",ev:4610, rate:114.3,time:40,jikyu:6886, s:3212},
+          {g:800,hr:"1/308",ev:4983, rate:115.5,time:40,jikyu:7450, s:2687},
+          {g:850,hr:"1/310",ev:5256, rate:116.1,time:41,jikyu:7737, s:2202},
+          {g:900,hr:"1/293",ev:6240, rate:119.3,time:40,jikyu:9288, s:1920},
+          {g:950,hr:"1/271",ev:7391, rate:123.3,time:40,jikyu:11184,s:1684},
+        ],
+        "500〜999枚":[
+          {g:0,  hr:"1/397",ev:-1747,rate:94.6,time:40,jikyu:-2607,s:16267},
+          {g:50, hr:"1/411",ev:-1939,rate:94.2,time:41,jikyu:-2806,s:13982},
+          {g:100,hr:"1/408",ev:-1668,rate:95.0,time:41,jikyu:-2416,s:12244},
+          {g:150,hr:"1/403",ev:-1416,rate:95.7,time:41,jikyu:-2058,s:10725},
+          {g:200,hr:"1/398",ev:-1165,rate:96.5,time:41,jikyu:-1701,s:9395},
+          {g:250,hr:"1/391",ev:-834, rate:97.4,time:41,jikyu:-1226,s:8249},
+          {g:300,hr:"1/387",ev:-605, rate:98.0,time:41,jikyu:-891, s:7163},
+          {g:350,hr:"1/386",ev:-367, rate:98.9,time:41,jikyu:-537, s:6169},
+          {g:400,hr:"1/379",ev:116,  rate:100.4,time:41,jikyu:170,  s:5400},
+          {g:450,hr:"1/371",ev:669,  rate:102.1,time:41,jikyu:984,  s:4733},
+          {g:500,hr:"1/362",ev:1199, rate:103.7,time:41,jikyu:1771, s:4131},
+          {g:550,hr:"1/355",ev:1543, rate:104.8,time:40,jikyu:2295, s:3581},
+          {g:600,hr:"1/344",ev:2191, rate:106.8,time:40,jikyu:3277, s:3122},
+          {g:650,hr:"1/332",ev:2879, rate:109.1,time:40,jikyu:4348, s:2728},
+          {g:700,hr:"1/316",ev:3480, rate:111.2,time:39,jikyu:5365, s:2390},
+          {g:750,hr:"1/299",ev:4233, rate:113.9,time:38,jikyu:6667, s:2095},
+          {g:800,hr:"1/293",ev:4499, rate:114.9,time:38,jikyu:7138, s:1742},
+          {g:850,hr:"1/292",ev:4422, rate:114.7,time:38,jikyu:7036, s:1422},
+          {g:900,hr:"1/273",ev:5357, rate:118.1,time:37,jikyu:8689, s:1237},
+          {g:950,hr:"1/257",ev:5990, rate:120.7,time:36,jikyu:9938, s:1050},
+        ],
+        "-1〜-500枚":[
+          {g:0,  hr:"1/384",ev:-400, rate:98.8,time:41,jikyu:-589, s:29293},
+          {g:50, hr:"1/405",ev:-800, rate:97.6,time:42,jikyu:-1131,s:24624},
+          {g:100,hr:"1/405",ev:-647, rate:98.1,time:43,jikyu:-911, s:21301},
+          {g:150,hr:"1/402",ev:-470, rate:98.6,time:43,jikyu:-662, s:18575},
+          {g:200,hr:"1/399",ev:-229, rate:99.3,time:43,jikyu:-323, s:16203},
+          {g:250,hr:"1/394",ev:-15,  rate:100.0,time:42,jikyu:-21,  s:14157},
+          {g:300,hr:"1/392",ev:126,  rate:100.3,time:42,jikyu:179,  s:12230},
+          {g:350,hr:"1/387",ev:384,  rate:101.1,time:42,jikyu:546,  s:10664},
+          {g:400,hr:"1/381",ev:663,  rate:102.0,time:42,jikyu:948,  s:9309},
+          {g:450,hr:"1/376",ev:1056, rate:103.1,time:42,jikyu:1510, s:8092},
+          {g:500,hr:"1/366",ev:1490, rate:104.5,time:42,jikyu:2153, s:7101},
+          {g:550,hr:"1/359",ev:1873, rate:105.7,time:41,jikyu:2724, s:6167},
+          {g:600,hr:"1/350",ev:2374, rate:107.2,time:41,jikyu:3476, s:5368},
+          {g:650,hr:"1/338",ev:2906, rate:109.0,time:40,jikyu:4310, s:4690},
+          {g:700,hr:"1/324",ev:3386, rate:110.7,time:40,jikyu:5127, s:4102},
+          {g:750,hr:"1/310",ev:3911, rate:112.6,time:39,jikyu:6036, s:3564},
+          {g:800,hr:"1/302",ev:4389, rate:114.2,time:39,jikyu:6804, s:3006},
+          {g:850,hr:"1/298",ev:4851, rate:115.5,time:39,jikyu:7462, s:2498},
+          {g:900,hr:"1/284",ev:5494, rate:117.9,time:38,jikyu:8590, s:2144},
+          {g:950,hr:"1/264",ev:6311, rate:121.1,time:37,jikyu:10134,s:1863},
+        ],
+        "-501〜-1000枚":[
+          {g:0,  hr:"1/379",ev:-54,  rate:99.8,time:41,jikyu:-79,  s:22689},
+          {g:50, hr:"1/404",ev:-529, rate:98.4,time:43,jikyu:-744, s:18863},
+          {g:100,hr:"1/404",ev:-480, rate:98.6,time:43,jikyu:-673, s:16295},
+          {g:150,hr:"1/403",ev:-402, rate:98.8,time:43,jikyu:-564, s:14154},
+          {g:200,hr:"1/399",ev:-203, rate:99.4,time:43,jikyu:-286, s:12348},
+          {g:250,hr:"1/396",ev:54,   rate:100.2,time:43,jikyu:75,   s:10732},
+          {g:300,hr:"1/391",ev:387,  rate:101.0,time:43,jikyu:546,  s:9379},
+          {g:350,hr:"1/388",ev:562,  rate:101.7,time:42,jikyu:794,  s:8130},
+          {g:400,hr:"1/383",ev:758,  rate:102.2,time:42,jikyu:1076, s:7072},
+          {g:450,hr:"1/376",ev:1128, rate:103.4,time:42,jikyu:1612, s:6183},
+          {g:500,hr:"1/369",ev:1394, rate:104.2,time:42,jikyu:2009, s:5383},
+          {g:550,hr:"1/361",ev:1774, rate:105.4,time:41,jikyu:2577, s:4689},
+          {g:600,hr:"1/350",ev:2259, rate:106.9,time:41,jikyu:3316, s:4099},
+          {g:650,hr:"1/339",ev:2741, rate:108.5,time:40,jikyu:4082, s:3580},
+          {g:700,hr:"1/327",ev:3188, rate:110.1,time:40,jikyu:4826, s:3114},
+          {g:750,hr:"1/312",ev:3898, rate:112.5,time:39,jikyu:5981, s:2711},
+          {g:800,hr:"1/302",ev:4412, rate:114.2,time:39,jikyu:6833, s:2306},
+          {g:850,hr:"1/302",ev:4883, rate:115.5,time:39,jikyu:7436, s:1897},
+          {g:900,hr:"1/286",ev:5561, rate:118.0,time:39,jikyu:8635, s:1641},
+          {g:950,hr:"1/264",ev:6560, rate:121.8,time:38,jikyu:10448,s:1440},
+        ],
+        "-1001〜-1500枚":[
+          {g:0,  hr:"1/386",ev:-145, rate:99.6,time:41,jikyu:-210, s:16778},
+          {g:50, hr:"1/409",ev:-705, rate:98.0,time:43,jikyu:-983, s:14024},
+          {g:100,hr:"1/408",ev:-577, rate:98.3,time:43,jikyu:-804, s:12189},
+          {g:150,hr:"1/406",ev:-389, rate:98.9,time:43,jikyu:-542, s:10614},
+          {g:200,hr:"1/402",ev:-230, rate:99.3,time:43,jikyu:-322, s:9281},
+          {g:250,hr:"1/398",ev:-74,  rate:99.8,time:43,jikyu:-103, s:8092},
+          {g:300,hr:"1/394",ev:252,  rate:100.6,time:43,jikyu:354,  s:7046},
+          {g:350,hr:"1/391",ev:511,  rate:101.5,time:43,jikyu:716,  s:6125},
+          {g:400,hr:"1/389",ev:604,  rate:101.8,time:43,jikyu:849,  s:5297},
+          {g:450,hr:"1/385",ev:700,  rate:102.1,time:42,jikyu:991,  s:4604},
+          {g:500,hr:"1/379",ev:998,  rate:103.0,time:42,jikyu:1418, s:4008},
+          {g:550,hr:"1/370",ev:1331, rate:104.0,time:42,jikyu:1918, s:3520},
+          {g:600,hr:"1/362",ev:1604, rate:104.9,time:41,jikyu:2335, s:3062},
+          {g:650,hr:"1/352",ev:2119, rate:106.5,time:41,jikyu:3113, s:2676},
+          {g:700,hr:"1/337",ev:2714, rate:108.5,time:40,jikyu:4062, s:2361},
+          {g:750,hr:"1/319",ev:3308, rate:110.6,time:39,jikyu:5086, s:2089},
+          {g:800,hr:"1/312",ev:3764, rate:112.1,time:39,jikyu:5809, s:1769},
+          {g:850,hr:"1/302",ev:4192, rate:113.7,time:38,jikyu:6555, s:1512},
+          {g:900,hr:"1/283",ev:5123, rate:117.0,time:38,jikyu:8163, s:1321},
+        ],
+      },
+    },
+  },
+  {
+    id:"tokyoghoul", name:"L東京喰種", kana:"えるとうきょうぐーる",
+    maker:"スパイキー", type:"AT", isSmaSlo:true, tenjo:1200, junzo:7.5, kaiwaari6:111.0,
+    tags:["スマスロ","人気No.1","2025年大ヒット"],
+    nerai:"AT間天井1200G+α（CZ間600G+α、設定変更後200G+α）。設定変更後0スルーは0Gから全行プラス。喰ポイント（CZ失敗/AT駆け抜け時獲得）がMAXでAT当選時にBITES上乗せあり。",
+    conditionAxes:[
+      {label:"分類",        options:["設定変更後 AT当選まで"]},
+      {label:"スルー",      options:["0スルー","1スルー","2スルー","3スルー"]},
+      {label:"前回CZ時G数", options:["—","150G以内","151G以上","250G以内","251〜550G","551G以上","550G以内","551〜750G"]},
+    ],
+    defaultStrategies:[
+      {id:"tg_tenjo",title:"AT間天井狙い",rating:5,
+       desc:"AT間1200G+α天井。CZ当選時AT非当選のスルー回数と、前回CZ終了時のAT間ハマり数によって次回CZ種別・初当り確率が変化。\n\n設定変更後0スルー→0Gから全行プラス（設定変更後天井200G+α）\n設定変更後1スルー→150G以内（前回150G以内）・1G〜（151G以上）\n設定変更後2スルー→1G〜（前回251G以上）/ 前回250G以内は1G〜\n設定変更後3スルー→前回550G以内・551G以上ともに1Gからプラス",
+       targets:[
+         {label:"設定変更後 0スルー",value:"0Gから"},
+         {label:"設定変更後 1スルー（前回150G以内）",value:"1Gから"},
+         {label:"設定変更後 2スルー 前回251G以上",value:"1Gから"},
+         {label:"設定変更後 3スルー（550G以内/以上）",value:"1Gから"},
+       ],
+       yameDoki:"AT当選まで打ちやめどき詳細を参照。"},
+      {id:"tg_shiji",title:"示唆演出狙い",rating:4,
+       desc:"①50G前兆（東京上空移行あり）・CZ終了画面「神代利世(紫)」・アイキャッチ金木②/霧嶋②/笛口②/月山②・招待状「今すぐ来て/2時までに来て」→200G以内にCZ/AT当選濃厚\n②250G前兆（東京上空なし）・400G前兆非発生→高モード示唆（通常C以上）\n③AT後ステージが夕方以外スタート→引き戻し濃厚",
+       targets:[
+         {label:"示唆演出①（東京上空前兆等）",value:"CZ/AT当選まで続行"},
+         {label:"示唆演出②（高モード示唆）",value:"AT当選orモード転落まで"},
+         {label:"示唆演出③（夕方以外スタート）",value:"引き戻し確認まで"},
+       ],
+       yameDoki:"状況によりCZ or AT当選まで。各狙い目の条件を参照。"},
+      {id:"tg_cz",title:"CZ間天井狙い",rating:2,
+       desc:"CZ間600G+α天井（設定変更後200G+α）。CZ失敗後のセリフ・アイキャッチでモード示唆あり。1スルー以降は100〜150Gの天国モード天井当選率が大幅上昇。",
+       targets:[{label:"設定変更後",value:"0Gから（200G+α天井）"},{label:"据え置き・スルーあり",value:"各スルー数の狙い目G数から"}],
+       yameDoki:"CZ当選まで打ちやめどき詳細を参照。"},
+      {id:"tg_100g",title:"100Gゾーン狙い（設定変更後）",rating:2,
+       desc:"設定変更後1スルー→0Gから / 2スルー（前回250G以下）→0Gから / 2スルー（251G以上）→60Gから。50Gの招待状で「2時46分に…」出現時はやめ（200/400/600G天井示唆）。",
+       targets:[
+         {label:"設定変更後 1スルー",value:"0Gから"},
+         {label:"設定変更後 2スルー（前回250G以下）",value:"0Gから"},
+       ],
+       yameDoki:"100Gゾーン前兆終了後、非当選でやめ。"},
+      {id:"tg_hiki",title:"引き戻し狙い",rating:3,
+       desc:"①有馬ジャッジメント以外のAT後で夕方ステージかつデータカウンター10G以内→引き戻し期待\n②AT終了後ステージが夕方以外→引き戻し濃厚（必ずフォロー）\n16Gまで回して前兆発生有無を確認。",
+       targets:[
+         {label:"AT後即やめ台（夕方ステージ・10G以内）",value:"16Gまで回して確認"},
+         {label:"AT後ステージが夕方以外",value:"16Gまで必ずフォロー"},
+       ],
+       yameDoki:"前兆なし確認後やめ。前兆あり→前兆終了後やめ。"},
+      {id:"tg_kui",title:"喰ポイント狙い",rating:4,
+       desc:"所持ポイント示唆「中」以上発生、またはCZ失敗時に喰ポイント獲得演出がなかった台→喰ポイントMAX付近。MAXでATに当選するとBITES（バトル勝利ストック）を獲得。喰ポイント解放まで続行。",
+       targets:[{label:"ポイント示唆「中」以上 / CZ失敗時獲得なし",value:"喰ポイント解放or有利区間切れまで"}],
+       yameDoki:"喰ポイント解放または有利区間切れまで打ちやめどき詳細を参照。"},
+      {id:"tg_juge",title:"上位CZ失敗後狙い（天国モード濃厚）",rating:4,
+       desc:"有馬貴将ジャッジメント失敗後→次回100G以内でCZ/AT当選濃厚。失敗後はデータカウンターとメニュー画面のゲーム数が5G前後ズレるので識別可能。AT11連以上（EP経由12連以上）かつCCGの死神未突入でも濃厚。",
+       targets:[{label:"上位CZ失敗後（データカウンターとのズレで識別）",value:"100Gゾーン前兆終了まで"}],
+       yameDoki:"100Gゾーン前兆終了後、非当選でやめ。"},
+      {id:"tg_yame",title:"やめどき注意：赫眼状態・精神世界ステージ",rating:0,
+       desc:"赫眼状態（下段リプレイ後→レア役確率1/2.6に上昇）中は必ず消化後にやめ。精神世界ステージ（超高確濃厚）は転落まで必ず続行。",
+       targets:[{label:"赫眼状態/精神世界ステージ",value:"終了確認後やめ"}],
+       yameDoki:"各状態終了・前兆なし確認後やめ。"},
+    ],
+    datasets:{
+      "設定変更後 AT当選まで_0スルー_—":[
+        {g:0,  hr:"1/281",ev:965, rate:103.5,time:35,jikyu:1665},
+        {g:5,  hr:"1/281",ev:883, rate:103.2,time:35,jikyu:1527},
+        {g:10, hr:"1/278",ev:995, rate:103.6,time:34,jikyu:1733},
+        {g:15, hr:"1/275",ev:1093,rate:104.0,time:34,jikyu:1918},
+        {g:20, hr:"1/271",ev:1217,rate:104.5,time:34,jikyu:2149},
+        {g:25, hr:"1/268",ev:1323,rate:104.9,time:34,jikyu:2354},
+        {g:30, hr:"1/265",ev:1425,rate:105.3,time:33,jikyu:2553},
+        {g:35, hr:"1/262",ev:1520,rate:105.7,time:33,jikyu:2744},
+        {g:40, hr:"1/258",ev:1629,rate:106.2,time:33,jikyu:2962},
+        {g:45, hr:"1/256",ev:1696,rate:106.5,time:33,jikyu:3099},
+        {g:50, hr:"1/253",ev:1775,rate:106.8,time:33,jikyu:3272},
+        {g:55, hr:"1/253",ev:1763,rate:106.8,time:33,jikyu:3253},
+        {g:60, hr:"1/250",ev:1844,rate:107.1,time:32,jikyu:3430},
+        {g:65, hr:"1/246",ev:1945,rate:107.6,time:32,jikyu:3649},
+        {g:70, hr:"1/243",ev:2062,rate:108.1,time:32,jikyu:3896},
+        {g:75, hr:"1/239",ev:2153,rate:108.6,time:31,jikyu:4107},
+        {g:80, hr:"1/236",ev:2265,rate:109.1,time:31,jikyu:4350},
+        {g:85, hr:"1/234",ev:2320,rate:109.3,time:31,jikyu:4477},
+        {g:90, hr:"1/231",ev:2417,rate:109.8,time:31,jikyu:4703},
+        {g:95, hr:"1/233",ev:2368,rate:109.6,time:31,jikyu:4593},
+      ],
+      "設定変更後 AT当選まで_1スルー_150G以内":[
+        {g:1,  hr:"1/304",ev:907, rate:103.0,time:37,jikyu:1461},
+        {g:50, hr:"1/282",ev:1631,rate:105.7,time:36,jikyu:2750},
+        {g:100,hr:"1/294",ev:1418,rate:104.8,time:37,jikyu:2318},
+        {g:150,hr:"1/325",ev:764, rate:102.4,time:39,jikyu:1161},
+        {g:200,hr:"1/316",ev:1136,rate:103.7,time:39,jikyu:1752},
+        {g:250,hr:"1/291",ev:1795,rate:106.1,time:37,jikyu:2925},
+        {g:300,hr:"1/287",ev:1914,rate:106.6,time:36,jikyu:3147},
+        {g:350,hr:"1/260",ev:2772,rate:110.0,time:34,jikyu:4821},
+        {g:400,hr:"1/246",ev:3274,rate:112.2,time:34,jikyu:5863},
+        {g:450,hr:"1/209",ev:4246,rate:117.4,time:30,jikyu:8356},
+        {g:500,hr:"1/188",ev:3463,rate:115.9,time:27,jikyu:7645},
+        {g:550,hr:"1/154",ev:4512,rate:123.0,time:25,jikyu:11044},
+      ],
+      "設定変更後 AT当選まで_1スルー_151G以上":[
+        {g:1,  hr:"1/303",ev:995, rate:103.3,time:37,jikyu:1600},
+        {g:50, hr:"1/280",ev:1661,rate:105.9,time:35,jikyu:2810},
+        {g:100,hr:"1/295",ev:1465,rate:105.0,time:37,jikyu:2381},
+        {g:150,hr:"1/329",ev:758, rate:102.4,time:40,jikyu:1139},
+        {g:200,hr:"1/320",ev:1155,rate:103.7,time:39,jikyu:1765},
+        {g:250,hr:"1/296",ev:1850,rate:106.2,time:37,jikyu:2967},
+        {g:300,hr:"1/289",ev:2206,rate:107.4,time:37,jikyu:3572},
+        {g:350,hr:"1/264",ev:2947,rate:110.5,time:35,jikyu:5034},
+        {g:400,hr:"1/250",ev:3620,rate:113.2,time:34,jikyu:6346},
+        {g:450,hr:"1/214",ev:4197,rate:117.0,time:31,jikyu:8137},
+        {g:500,hr:"1/199",ev:3264,rate:114.5,time:28,jikyu:6966},
+        {g:550,hr:"1/160",ev:4358,rate:121.7,time:25,jikyu:10426},
+      ],
+      "設定変更後 AT当選まで_2スルー_250G以内":[
+        {g:1,  hr:"1/306",ev:1482,rate:104.9,time:38,jikyu:2329},
+        {g:50, hr:"1/288",ev:1821,rate:106.2,time:37,jikyu:2987},
+        {g:100,hr:"1/295",ev:1734,rate:105.8,time:37,jikyu:2797},
+        {g:150,hr:"1/310",ev:1354,rate:104.4,time:38,jikyu:2111},
+        {g:200,hr:"1/301",ev:1680,rate:105.5,time:38,jikyu:2659},
+        {g:250,hr:"1/274",ev:2351,rate:108.2,time:36,jikyu:3959},
+        {g:300,hr:"1/269",ev:2023,rate:107.3,time:35,jikyu:3509},
+        {g:350,hr:"1/248",ev:2870,rate:110.8,time:33,jikyu:5190},
+        {g:400,hr:"1/225",ev:3429,rate:113.7,time:31,jikyu:6592},
+        {g:450,hr:"1/208",ev:4430,rate:118.2,time:30,jikyu:8742},
+        {g:500,hr:"1/208",ev:3612,rate:115.2,time:30,jikyu:7318},
+        {g:550,hr:"1/140",ev:4751,rate:125.4,time:23,jikyu:12170},
+      ],
+      "設定変更後 AT当選まで_2スルー_251〜550G":[
+        {g:1,  hr:"1/311",ev:1006,rate:103.3,time:38,jikyu:1580},
+        {g:50, hr:"1/290",ev:1625,rate:105.6,time:36,jikyu:2672},
+        {g:100,hr:"1/290",ev:1609,rate:105.5,time:37,jikyu:2643},
+        {g:150,hr:"1/294",ev:1810,rate:106.1,time:37,jikyu:2918},
+        {g:200,hr:"1/285",ev:2255,rate:107.7,time:37,jikyu:3694},
+        {g:250,hr:"1/260",ev:2670,rate:109.7,time:34,jikyu:4667},
+        {g:300,hr:"1/257",ev:2944,rate:110.7,time:34,jikyu:5148},
+        {g:350,hr:"1/227",ev:3602,rate:114.2,time:32,jikyu:6812},
+        {g:400,hr:"1/210",ev:3451,rate:114.5,time:30,jikyu:6977},
+        {g:450,hr:"1/170",ev:4459,rate:121.1,time:26,jikyu:10139},
+        {g:500,hr:"1/166",ev:2913,rate:114.9,time:24,jikyu:7135},
+      ],
+      "設定変更後 AT当選まで_2スルー_551G以上":[
+        {g:1,  hr:"1/321",ev:1626,rate:105.1,time:40,jikyu:2433},
+        {g:50, hr:"1/294",ev:2465,rate:108.1,time:38,jikyu:3894},
+        {g:100,hr:"1/276",ev:2678,rate:109.2,time:36,jikyu:4439},
+        {g:150,hr:"1/254",ev:3341,rate:112.1,time:35,jikyu:5806},
+        {g:200,hr:"1/233",ev:4138,rate:115.7,time:33,jikyu:7515},
+        {g:250,hr:"1/205",ev:4948,rate:120.1,time:31,jikyu:9627},
+        {g:300,hr:"1/182",ev:4407,rate:119.8,time:28,jikyu:9510},
+        {g:350,hr:"1/146",ev:5760,rate:128.4,time:25,jikyu:13623},
+        {g:400,hr:"1/121",ev:7855,rate:139.3,time:25,jikyu:18856},
+        {g:450,hr:"1/90", ev:9662,rate:151.1,time:24,jikyu:24515},
+        {g:500,hr:"1/70", ev:6805,rate:149.0,time:17,jikyu:23500},
+      ],
+      "設定変更後 AT当選まで_3スルー_550G以内":[
+        {g:1,  hr:"1/301",ev:1646,rate:105.4,time:38,jikyu:2610},
+        {g:50, hr:"1/279",ev:2232,rate:107.8,time:36,jikyu:3722},
+        {g:100,hr:"1/282",ev:2042,rate:107.1,time:36,jikyu:3397},
+        {g:150,hr:"1/286",ev:2227,rate:107.6,time:37,jikyu:3635},
+        {g:200,hr:"1/277",ev:2653,rate:109.1,time:36,jikyu:4387},
+        {g:250,hr:"1/248",ev:3145,rate:111.7,time:34,jikyu:5609},
+        {g:300,hr:"1/247",ev:3271,rate:112.1,time:34,jikyu:5818},
+        {g:350,hr:"1/212",ev:4505,rate:118.1,time:31,jikyu:8671},
+        {g:400,hr:"1/197",ev:5124,rate:121.1,time:30,jikyu:10145},
+        {g:450,hr:"1/155",ev:6385,rate:129.4,time:27,jikyu:14106},
+        {g:500,hr:"1/150",ev:9249,rate:139.3,time:29,jikyu:18884},
+      ],
+      "設定変更後 AT当選まで_3スルー_551〜750G":[
+        {g:1,  hr:"1/298",ev:1446,rate:104.9,time:37,jikyu:2329},
+        {g:50, hr:"1/271",ev:2193,rate:107.8,time:35,jikyu:3761},
+        {g:100,hr:"1/253",ev:2573,rate:109.6,time:33,jikyu:4618},
+        {g:150,hr:"1/236",ev:2961,rate:111.6,time:32,jikyu:5553},
+        {g:200,hr:"1/220",ev:3463,rate:114.1,time:31,jikyu:6774},
+        {g:250,hr:"1/187",ev:4029,rate:118.2,time:28,jikyu:8714},
+        {g:300,hr:"1/179",ev:4039,rate:118.9,time:27,jikyu:9080},
+        {g:350,hr:"1/145",ev:6013,rate:130.0,time:25,jikyu:14396},
+        {g:400,hr:"1/117",ev:5486,rate:132.0,time:21,jikyu:15350},
+        {g:450,hr:"1/88", ev:8395,rate:149.0,time:21,jikyu:23526},
+        {g:500,hr:"1/92", ev:2703,rate:121.7,time:16,jikyu:10433},
+        {g:550,hr:"1/53", ev:4687,rate:143.4,time:14,jikyu:20830},
+      ],
+    },
+  },
+  {id:"karakuri",name:"スマスロ からくりサーカス",kana:"すますろからくりさーかす",maker:"ユニバーサル",type:"AT",isSmaSlo:true,tenjo:888,junzo:7.0,kaiwaari6:110.5,tags:["スマスロ","人気","荒波"],conditionAxes:STD_AXES,nerai:"888G天井を意識しつつ600G以降を狙う。朝一リセット後は恩恵が強く0G〜でも期待値プラス。",evTable:[{g:400,ev:-1500},{g:550,ev:3000},{g:650,ev:10000},{g:750,ev:22000},{g:850,ev:38000},{g:880,ev:50000}]},
+  {id:"monkeyturn",name:"スマスロ モンキーターンV",kana:"すますろもんきーたーんふぁいぶ",maker:"オリンピア",type:"AT",isSmaSlo:true,tenjo:777,junzo:6.5,kaiwaari6:110.0,tags:["スマスロ","人気","リセ狙い強"],conditionAxes:STD_AXES,nerai:"リセット後0G〜でも等価ならプラス。据え置きは500G〜から積極的に狙える。",evTable:[{g:300,ev:1000},{g:400,ev:6000},{g:500,ev:14000},{g:600,ev:25000},{g:700,ev:40000},{g:770,ev:55000}]},
+  {id:"valvrave",name:"革命機ヴァルヴレイヴ",kana:"かくめいきヴぁるヴれいヴ",maker:"サミー",type:"AT",isSmaSlo:true,tenjo:800,junzo:8.5,kaiwaari6:113.0,tags:["スマスロ","高純増","先駆け"],conditionAxes:STD_AXES,nerai:"500G〜から期待値プラス域。高純増なので天井付近の一撃期待値が非常に大きい。",evTable:[{g:400,ev:-2000},{g:500,ev:5000},{g:600,ev:16000},{g:700,ev:33000},{g:780,ev:55000}]},
+  {id:"koukaku",name:"スマスロ 攻殻機動隊",kana:"すますろこうかくきどうたい",maker:"サミー",type:"AT",isSmaSlo:true,tenjo:700,junzo:7.5,kaiwaari6:111.5,tags:["スマスロ","人気","リセ狙い強"],conditionAxes:STD_AXES,nerai:"リセット後0G〜で等価なら即プラス。CZ間天井も短く初当たりが軽い。朝一最優先確認台。",evTable:[{g:200,ev:2000},{g:300,ev:6000},{g:400,ev:13000},{g:500,ev:22000},{g:600,ev:35000},{g:680,ev:50000}]},
+  {id:"kabaneri2",name:"スマスロ カバネリ2 海門決戦",kana:"すますろかばねりつううなとけっせん",maker:"サミー",type:"AT",isSmaSlo:true,tenjo:800,junzo:7.0,kaiwaari6:110.8,tags:["スマスロ","2026年新台","人気"],conditionAxes:STD_AXES,nerai:"周期天井と通常天井の両方を意識。600G〜から積極的に狙える。",evTable:[{g:400,ev:-1000},{g:500,ev:4000},{g:600,ev:11000},{g:700,ev:24000},{g:780,ev:42000}]},
+  {id:"rezero",name:"スマスロ Re:ゼロ",kana:"すますろりぜろ",maker:"大都技研",type:"AT",isSmaSlo:true,tenjo:1500,junzo:6.0,kaiwaari6:110.0,tags:["スマスロ","人気IP","狙い目多彩"],conditionAxes:STD_AXES,nerai:"モード示唆を確認。1000G〜から期待値が急上昇。",evTable:[{g:600,ev:-2000},{g:800,ev:3000},{g:1000,ev:10000},{g:1200,ev:22000},{g:1400,ev:42000}]},
+  {id:"mushoku",name:"L無職転生",kana:"えるむしょくてんせい",maker:"ユニバーサル",type:"AT",isSmaSlo:true,tenjo:888,junzo:7.0,kaiwaari6:111.0,tags:["スマスロ","2025年末新台","レバーレス"],conditionAxes:STD_AXES,nerai:"600G〜から期待値プラス域。レバーレス筐体で疲れにくく長時間稼動に向いている。",evTable:[{g:400,ev:-1500},{g:550,ev:3500},{g:650,ev:11000},{g:750,ev:24000},{g:860,ev:43000}]},
+  {id:"goodeater",name:"スマスロ ゴッドイーター リザレクション",kana:"すますろごっどいーたーりざれくしょん",maker:"山佐",type:"AT",isSmaSlo:true,tenjo:999,junzo:9.0,kaiwaari6:112.5,tags:["スマスロ","超高純増","2024年"],conditionAxes:STD_AXES,nerai:"純増が高いため天井付近の期待値が特に大きい。700G〜から積極的に狙える。",evTable:[{g:500,ev:-1000},{g:650,ev:5000},{g:750,ev:15000},{g:850,ev:32000},{g:970,ev:60000}]},
+  {id:"kizuna2",name:"バジリスク絆2",kana:"ばじりすくきずなつー",maker:"ユニバーサル",type:"AT",isSmaSlo:false,tenjo:800,junzo:3.0,kaiwaari6:110.0,tags:["旧台","AT","設定狙い"],conditionAxes:STD_AXES,nerai:"500G〜から天井狙いが可能。設定6のBCループ率は約70%で強力。",evTable:[{g:400,ev:-3200},{g:500,ev:800},{g:600,ev:5200},{g:700,ev:13000},{g:780,ev:26000}]},
+  // ─── 2026年新台 ─────────────────────────────────────────────────────────
+  {id:"unicorn",    name:"Lパチスロ機動戦士ガンダムユニコーン覚醒DRIVE",kana:"えるぱちすろきどうせんしがんだむゆにこーんかくせいどらいぶ",maker:"バンダイナムコ",type:"AT",isSmaSlo:true,tenjo:null,junzo:null,kaiwaari6:null,tags:["スマスロ","2026年新台","人気IP"],conditionAxes:STD_AXES,evTable:[]},
+  {
+    id:"yormungan", name:"スマスロ ヨルムンガンド", kana:"すますろよるむんがんど",
+    maker:"山佐ネクスト", type:"AT", isSmaSlo:true, tenjo:450, junzo:null, kaiwaari6:113.9,
+    tags:["スマスロ","2026年新台","人気IP"],
+    conditionAxes:[
+      {label:"分類",    options:["AT間天井期待値","450Gゾーン狙い期待値"]},
+      {label:"状態",    options:["下位AT後","上位AT後","設定変更後"]},
+    ],
+    nerai:"天井450G。上位AT後は50Gからでもプラス。下位AT後は700G〜が狙い目。設定変更後は100G〜でプラス。450Gゾーン狙いは360Gからがプラス転換。",
+    defaultStrategies:[
+      {id:"yo_tenjo_low",title:"AT間天井狙い（下位AT後）",rating:4,
+       desc:"下位AT後は450G付近にゾーン（100G台でほぼ当選）があり、天井は約1000G付近。700G〜でプラス期待値に。ただし450〜650Gは冷遇帯でマイナスになるため注意。",
+       targets:[{label:"下位AT後",value:"700Gから（450〜650Gは回避推奨）"}],
+       yameDoki:"AT当選まで。上位AT当選時は上位AT後狙いを参照。"},
+      {id:"yo_zone",title:"450Gゾーン狙い（下位AT後）",rating:4,
+       desc:"下位AT後の450G前後（360G〜440G）はゾーン突入率が高く、期待値プラス。360GからEV転換。特に400G以降は出玉率109〜125%と高い時給が期待できる。",
+       targets:[{label:"下位AT後 450Gゾーン",value:"360Gから（400G〜が特に高EV）"}],
+       yameDoki:"AT当選まで。450G消化後はやめ（ゾーン不発時）。"},
+      {id:"yo_joui",title:"AT間天井狙い（上位AT後）",rating:5,
+       desc:"上位AT後はAT初当り確率が大幅に向上。50G（276円）からプラス。特に200G〜は10%以上の出玉率。狙い目最優先。",
+       targets:[{label:"上位AT後",value:"50Gからプラス（実践的には100G〜で着席）"}],
+       yameDoki:"AT当選まで。"},
+      {id:"yo_reset",title:"設定変更後狙い",rating:4,
+       desc:"設定変更後は100G〜でプラス転換。200G〜で出玉率107.9%以上。400G台は138.9%と特に優秀。",
+       targets:[{label:"設定変更後",value:"100Gから（200G〜が高効率）"}],
+       yameDoki:"AT当選まで。"},
+    ],
+    datasets:{
+      "AT間天井期待値_下位AT後":[{g:1,hr:"1/360",ev:-821,rate:97.5,time:42,jikyu:-1182,s:10924},{g:50,hr:"1/355",ev:-1397,rate:95.7,time:40,jikyu:-2071,s:9547},{g:100,hr:"1/361",ev:-1550,rate:95.3,time:41,jikyu:-2271,s:7997},{g:150,hr:"1/372",ev:-2146,rate:93.5,time:41,jikyu:-3110,s:6714},{g:200,hr:"1/340",ev:-1154,rate:96.3,time:39,jikyu:-1771,s:6336},{g:250,hr:"1/315",ev:-578,rate:98.0,time:37,jikyu:-941,s:5846},{g:300,hr:"1/304",ev:-521,rate:98.2,time:36,jikyu:-874,s:5037},{g:350,hr:"1/303",ev:-909,rate:96.8,time:35,jikyu:-1555,s:4246},{g:400,hr:"1/269",ev:-31,rate:99.9,time:32,jikyu:-57,s:3984},{g:450,hr:"1/360",ev:-2241,rate:93.0,time:40,jikyu:-3363,s:2334},{g:500,hr:"1/348",ev:-1809,rate:94.2,time:39,jikyu:-2773,s:2072},{g:550,hr:"1/340",ev:-1897,rate:93.8,time:38,jikyu:-2985,s:1814},{g:600,hr:"1/305",ev:-1001,rate:96.5,time:35,jikyu:-1703,s:1722},{g:650,hr:"1/277",ev:-320,rate:98.8,time:33,jikyu:-585,s:1589},{g:700,hr:"1/245",ev:585,rate:102.4,time:30,jikyu:1159,s:1468},{g:750,hr:"1/218",ev:1368,rate:106.1,time:28,jikyu:2908,s:1311},{g:800,hr:"1/179",ev:2398,rate:111.9,time:25,jikyu:5735,s:1227},{g:850,hr:"1/141",ev:3314,rate:119.0,time:22,jikyu:9112,s:1124},{g:900,hr:"1/98",ev:4485,rate:130.6,time:18,jikyu:14671,s:1042},{g:950,hr:"1/54",ev:5220,rate:145.5,time:14,jikyu:21824,s:919}],
+      "450Gゾーン狙い期待値_下位AT後":[{g:350,hr:"1/269",ev:-192,rate:98.3,time:14,jikyu:-804,s:4246},{g:355,hr:"1/263",ev:-109,rate:99.0,time:14,jikyu:-470,s:4206},{g:360,hr:"1/255",ev:3,rate:100.0,time:14,jikyu:13,s:4181},{g:365,hr:"1/247",ev:95,rate:100.9,time:13,jikyu:434,s:4153},{g:370,hr:"1/239",ev:168,rate:101.6,time:13,jikyu:792,s:4126},{g:375,hr:"1/230",ev:281,rate:102.8,time:12,jikyu:1363,s:4102},{g:380,hr:"1/221",ev:329,rate:103.5,time:12,jikyu:1664,s:4079},{g:385,hr:"1/211",ev:430,rate:104.7,time:11,jikyu:2249,s:4060},{g:390,hr:"1/202",ev:501,rate:105.7,time:11,jikyu:2728,s:4037},{g:395,hr:"1/193",ev:619,rate:107.3,time:11,jikyu:3495,s:4009},{g:400,hr:"1/183",ev:734,rate:109.0,time:10,jikyu:4304,s:3984},{g:405,hr:"1/174",ev:811,rate:110.4,time:10,jikyu:4976,s:3950},{g:410,hr:"1/164",ev:880,rate:111.8,time:9,jikyu:5657,s:3919},{g:415,hr:"1/155",ev:987,rate:113.8,time:9,jikyu:6639,s:3883},{g:420,hr:"1/146",ev:1082,rate:115.9,time:8,jikyu:7642,s:3837},{g:425,hr:"1/136",ev:1182,rate:118.3,time:8,jikyu:8786,s:3796},{g:430,hr:"1/125",ev:1226,rate:120.3,time:8,jikyu:9726,s:3771},{g:435,hr:"1/113",ev:1323,rate:123.2,time:7,jikyu:11145,s:3740},{g:440,hr:"1/103",ev:1331,rate:125.4,time:7,jikyu:12198,s:3674}],
+      "AT間天井期待値_上位AT後":[{g:1,hr:"1/306",ev:-236,rate:99.2,time:36,jikyu:-389,s:1513},{g:50,hr:"1/279",ev:156,rate:100.6,time:34,jikyu:276,s:1390},{g:100,hr:"1/251",ev:1136,rate:104.5,time:32,jikyu:2142,s:1260},{g:150,hr:"1/251",ev:822,rate:103.3,time:31,jikyu:1572,s:1014},{g:200,hr:"1/216",ev:1809,rate:107.9,time:29,jikyu:3792,s:943},{g:250,hr:"1/183",ev:2327,rate:111.4,time:26,jikyu:5466,s:852},{g:300,hr:"1/149",ev:3029,rate:116.8,time:23,jikyu:8064,s:754},{g:350,hr:"1/124",ev:3629,rate:122.3,time:20,jikyu:10693,s:613},{g:400,hr:"1/78",ev:4893,rate:136.7,time:17,jikyu:17610,s:580},{g:450,hr:"1/32",ev:5085,rate:154.0,time:12,jikyu:25939,s:125}],
+      "AT間天井期待値_設定変更後":[{g:0,hr:"1/325",ev:-1302,rate:95.6,time:37,jikyu:-2108,s:4387},{g:50,hr:"1/283",ev:-23,rate:99.9,time:34,jikyu:-40,s:4261},{g:100,hr:"1/267",ev:435,rate:101.7,time:33,jikyu:800,s:3676},{g:150,hr:"1/251",ev:568,rate:102.3,time:31,jikyu:1101,s:3193},{g:200,hr:"1/212",ev:1767,rate:107.9,time:28,jikyu:3795,s:3028},{g:250,hr:"1/178",ev:2567,rate:112.8,time:25,jikyu:6154,s:2753},{g:300,hr:"1/148",ev:3208,rate:117.9,time:22,jikyu:8568,s:2326},{g:350,hr:"1/119",ev:3636,rate:123.3,time:20,jikyu:11162,s:1943},{g:400,hr:"1/72",ev:4940,rate:138.9,time:16,jikyu:18688,s:1836},{g:450,hr:"1/35",ev:6269,rate:157.1,time:14,jikyu:27389,s:32}],
+    },
+  },
+  {id:"kyokosui",   name:"L虚構推理",kana:"えるきょこうすいり",maker:"コナミ",type:"AT",isSmaSlo:true,tenjo:null,junzo:null,kaiwaari6:null,tags:["スマスロ","2026年新台"],conditionAxes:STD_AXES,evTable:[]},
+  {id:"akudama",    name:"Lアクダマドライブ",kana:"えるあくだまどらいぶ",maker:"ロデオ",type:"AT",isSmaSlo:true,tenjo:null,junzo:null,kaiwaari6:null,tags:["スマスロ","2026年新台"],conditionAxes:STD_AXES,evTable:[]},
+  {
+    id:"yoshimune2", name:"真打 吉宗", kana:"しんうちよしむね", maker:"大都技研",
+    type:"AT", isSmaSlo:false, tenjo:1500, junzo:null, kaiwaari6:114.0,
+    tags:["2026年新台","AT","CZ間天井","周期天井"],
+    conditionAxes:[
+      {label:"分類",    options:["AT間天井期待値"]},
+      {label:"状態・条件",options:["下位AT後 0スルー 差枚0枚以下","下位AT後 1スルー以降 差枚0枚以下 CZ0〜299G","下位AT後 1スルー以降 差枚1201〜2200枚 CZ0〜299G","上位AT後 0スルー 差枚1200枚以下","設定変更後 0スルー","設定変更後 1スルー以降 CZ0〜299G"]},
+    ],
+    nerai:"天井1500G（設定変更後999G+α、上位AT後700G+α）。差枚・CZスルー回数・CZ間ハマりで狙い目が大きく変化。御白洲ビジョン示唆必確認。",
+    defaultStrategies:[
+      {id:"yosh_tenjo",title:"AT間天井狙い",rating:5,desc:"差枚・CZスルー・CZ間ハマりで狙い目G変化。\n下位AT後0スルー差枚0枚以下→データカウンター参照\n下位AT後1スルー差枚0枚以下CZ0〜299G→AT間775G\n設定変更後1スルーCZ0〜299G→AT間365G\n上位AT後0スルー差枚+1200枚以下→AT間0G",targets:[{label:"下位AT後0スルー差枚0枚以下",value:"DC参照"},{label:"下位AT後1スルー差枚0枚以下CZ0〜299G",value:"AT間775Gから"},{label:"設定変更後1スルーCZ0〜299G",value:"AT間365Gから"}],yameDoki:"CZまたはAT当選まで。"},
+      {id:"yosh_joui",title:"上位AT後狙い（0スルー差枚+1200枚以下）",rating:5,desc:"上位AT(真ビッグボーナス)後かつ差枚+1200枚以下のCZ0スルー時は最優先。AT直撃率高・冷遇なし・天井700G+αに短縮。",targets:[{label:"上位AT後0スルー差枚+1200枚以下",value:"AT間0Gから"}],yameDoki:"AT当選まで。"},
+      {id:"yosh_cz",title:"CZ間天井狙い",rating:5,desc:"CZ間1000G+αで天井。差枚0枚以下0スルー→DC400G/1スルー以降→DC330G。設定変更後0スルー→DC280G。",targets:[{label:"差枚0枚以下 0スルー",value:"DC400Gから"},{label:"差枚0枚以下 1スルー以降",value:"DC330Gから"},{label:"設定変更後 0スルー",value:"DC280Gから"}],yameDoki:"CZまたはAT当選まで。"},
+      {id:"yosh_hiki",title:"上位AT引き戻し狙い",rating:5,desc:"真ビッグボーナス後128Gは引き戻し期間。下パネル点滅中は続行。差枚+1200枚以下→上位AT後狙いへ。+1201枚以上→AT間20Gから。",targets:[{label:"差枚+1201枚以上",value:"AT間20Gから"}],yameDoki:"128G後、下パネル点滅終了確認後やめ。"},
+      {id:"yosh_shiji",title:"示唆演出狙い",rating:5,desc:"御白洲ビジョン示唆で狙い目。メニュー赤背景・周期数赤・大吉・号外でぇい！等は不問で狙える。",targets:[{label:"メニュー赤背景/周期数赤/大吉等",value:"不問 → 狙える"},{label:"御白洲ビジョン 橋・城下町・夜",value:"天国率に応じて判断"}],yameDoki:"CZまたはAT当選まで。"},
+      {id:"yosh_nuki",title:"抜刀メーター狙い（青・8pt〜）",rating:4,desc:"AT終了後は抜刀メーター周期数が青に変化。青状態10pt到達→抜刀チャンス濃厚。CZ当選あり。",targets:[{label:"抜刀メーター周期数青",value:"8ptから"}],yameDoki:"抜刀チャンス消化後やめ。"},
+    ],
+    datasets:{
+      "下位AT後 0スルー 差枚0枚以下":[{g:1,hr:"1/486",ev:-522,rate:98.8,time:54,jikyu:-582,s:79627},{g:50,hr:"1/471",ev:67,rate:100.2,time:53,jikyu:77,s:68447},{g:100,hr:"1/508",ev:-846,rate:98.1,time:56,jikyu:-907,s:47359},{g:150,hr:"1/521",ev:-1024,rate:97.8,time:57,jikyu:-1075,s:37479},{g:200,hr:"1/504",ev:-409,rate:99.1,time:56,jikyu:-438,s:33075},{g:250,hr:"1/488",ev:236,rate:100.5,time:55,jikyu:258,s:28812},{g:300,hr:"1/476",ev:797,rate:101.8,time:54,jikyu:884,s:24570},{g:350,hr:"1/465",ev:1270,rate:103.0,time:53,jikyu:1428,s:20571},{g:400,hr:"1/451",ev:1789,rate:104.3,time:52,jikyu:2047,s:17080},{g:450,hr:"1/436",ev:2383,rate:105.8,time:51,jikyu:2783,s:14157},{g:500,hr:"1/415",ev:3158,rate:107.9,time:50,jikyu:3793,s:11819},{g:550,hr:"1/396",ev:3975,rate:110.2,time:49,jikyu:4900,s:9699},{g:600,hr:"1/377",ev:4679,rate:112.4,time:47,jikyu:5932,s:7787},{g:650,hr:"1/357",ev:5426,rate:114.7,time:46,jikyu:7076,s:6186},{g:700,hr:"1/336",ev:6257,rate:117.5,time:45,jikyu:8423,s:4755},{g:750,hr:"1/310",ev:6966,rate:120.4,time:43,jikyu:9813,s:3489},{g:800,hr:"1/289",ev:7836,rate:123.9,time:41,jikyu:11456,s:2458},{g:850,hr:"1/264",ev:8668,rate:127.7,time:39,jikyu:13294,s:1691},{g:900,hr:"1/237",ev:9606,rate:132.3,time:37,jikyu:15508,s:1061},{g:950,hr:"1/196",ev:10741,rate:139.8,time:34,jikyu:19103,s:636}],
+      "下位AT後 1スルー以降 差枚0枚以下 CZ0〜299G":[{g:190,hr:"1/506",ev:-1059,rate:97.6,time:55,jikyu:-1146,s:20691},{g:200,hr:"1/505",ev:-965,rate:97.8,time:56,jikyu:-1042,s:20794},{g:250,hr:"1/506",ev:-882,rate:98.0,time:56,jikyu:-950,s:20995},{g:300,hr:"1/507",ev:-744,rate:98.3,time:56,jikyu:-797,s:21075},{g:350,hr:"1/509",ev:-662,rate:98.5,time:56,jikyu:-704,s:21157},{g:400,hr:"1/506",ev:-469,rate:99.0,time:56,jikyu:-499,s:18899},{g:450,hr:"1/510",ev:-471,rate:99.0,time:57,jikyu:-498,s:15369},{g:500,hr:"1/509",ev:-271,rate:99.4,time:57,jikyu:-286,s:14250},{g:550,hr:"1/501",ev:268,rate:100.6,time:57,jikyu:284,s:13537},{g:600,hr:"1/494",ev:611,rate:101.4,time:56,jikyu:655,s:12627},{g:650,hr:"1/486",ev:840,rate:101.9,time:55,jikyu:909,s:11632},{g:700,hr:"1/474",ev:1345,rate:103.1,time:55,jikyu:1477,s:10752},{g:750,hr:"1/457",ev:1934,rate:104.5,time:53,jikyu:2174,s:10013},{g:800,hr:"1/442",ev:2350,rate:105.6,time:52,jikyu:2703,s:9312},{g:850,hr:"1/423",ev:3089,rate:107.6,time:51,jikyu:3640,s:8649},{g:900,hr:"1/407",ev:3673,rate:109.2,time:50,jikyu:4431,s:7862},{g:950,hr:"1/386",ev:4425,rate:111.5,time:48,jikyu:5522,s:7161},{g:1000,hr:"1/365",ev:5112,rate:113.7,time:47,jikyu:6591,s:6525},{g:1050,hr:"1/339",ev:5695,rate:116.1,time:44,jikyu:7724,s:5986},{g:1100,hr:"1/309",ev:6690,rate:119.9,time:42,jikyu:9569,s:5312}],
+      "下位AT後 1スルー以降 差枚1201〜2200枚 CZ0〜299G":[{g:190,hr:"1/498",ev:-3927,rate:90.6,time:52,jikyu:-4528,s:1811},{g:200,hr:"1/499",ev:-3573,rate:91.5,time:52,jikyu:-4089,s:1824},{g:250,hr:"1/492",ev:-3027,rate:92.8,time:52,jikyu:-3469,s:1872},{g:300,hr:"1/493",ev:-2387,rate:94.4,time:53,jikyu:-2704,s:1877},{g:350,hr:"1/491",ev:-2552,rate:94.0,time:53,jikyu:-2894,s:1885},{g:400,hr:"1/496",ev:-2002,rate:95.4,time:54,jikyu:-2225,s:1653},{g:450,hr:"1/506",ev:-1940,rate:95.6,time:55,jikyu:-2111,s:1322},{g:500,hr:"1/511",ev:-1783,rate:96.0,time:56,jikyu:-1913,s:1202},{g:550,hr:"1/506",ev:-1181,rate:97.4,time:56,jikyu:-1269,s:1128},{g:600,hr:"1/505",ev:-1621,rate:96.4,time:56,jikyu:-1751,s:1060},{g:650,hr:"1/494",ev:-522,rate:98.8,time:55,jikyu:-567,s:976},{g:700,hr:"1/477",ev:335,rate:100.8,time:54,jikyu:372,s:939},{g:750,hr:"1/458",ev:728,rate:101.7,time:53,jikyu:828,s:875},{g:800,hr:"1/438",ev:1232,rate:103.0,time:51,jikyu:1449,s:817},{g:850,hr:"1/430",ev:2167,rate:105.3,time:51,jikyu:2547,s:752},{g:900,hr:"1/407",ev:3072,rate:107.8,time:49,jikyu:3733,s:696},{g:950,hr:"1/387",ev:2961,rate:107.9,time:47,jikyu:3773,s:613},{g:1000,hr:"1/372",ev:3869,rate:110.4,time:47,jikyu:4988,s:526},{g:1050,hr:"1/343",ev:4107,rate:111.7,time:44,jikyu:5632,s:498},{g:1100,hr:"1/322",ev:4722,rate:114.1,time:42,jikyu:6763,s:435}],
+      "上位AT後 0スルー 差枚1200枚以下":[{g:1,hr:"1/356",ev:3979,rate:111.5,time:43,jikyu:5524,s:1386},{g:50,hr:"1/325",ev:4913,rate:115.1,time:41,jikyu:7230,s:1262},{g:100,hr:"1/302",ev:5487,rate:117.6,time:39,jikyu:8449,s:1022},{g:150,hr:"1/286",ev:3894,rate:113.3,time:37,jikyu:6363,s:850},{g:200,hr:"1/257",ev:5071,rate:118.2,time:35,jikyu:8744,s:756},{g:250,hr:"1/229",ev:5570,rate:121.4,time:33,jikyu:10261,s:645},{g:300,hr:"1/214",ev:6761,rate:126.4,time:32,jikyu:12682,s:500},{g:350,hr:"1/191",ev:7493,rate:131.1,time:30,jikyu:14914,s:372},{g:400,hr:"1/174",ev:9691,rate:140.3,time:30,jikyu:19333,s:263},{g:450,hr:"1/150",ev:12372,rate:152.5,time:29,jikyu:25183,s:183},{g:500,hr:"1/131",ev:14367,rate:162.6,time:29,jikyu:30071,s:124},{g:550,hr:"1/108",ev:15428,rate:171.2,time:27,jikyu:34193,s:81},{g:600,hr:"1/84",ev:17869,rate:186.2,time:26,jikyu:41386,s:46},{g:650,hr:"1/51",ev:24345,rate:209.9,time:28,jikyu:52745,s:24}],
+      "設定変更後 0スルー":[{g:0,hr:"1/441",ev:-455,rate:98.9,time:50,jikyu:-548,s:17205},{g:50,hr:"1/416",ev:540,rate:101.4,time:48,jikyu:672,s:15063},{g:100,hr:"1/403",ev:1146,rate:103.0,time:47,jikyu:1454,s:12352},{g:150,hr:"1/392",ev:1615,rate:104.3,time:47,jikyu:2082,s:9931},{g:200,hr:"1/379",ev:2163,rate:105.9,time:46,jikyu:2839,s:8097},{g:250,hr:"1/367",ev:2713,rate:107.6,time:45,jikyu:3625,s:6647},{g:300,hr:"1/351",ev:3260,rate:109.3,time:44,jikyu:4468,s:5460},{g:350,hr:"1/333",ev:4022,rate:111.9,time:42,jikyu:5688,s:4496},{g:400,hr:"1/318",ev:4465,rate:113.5,time:41,jikyu:6474,s:3574},{g:450,hr:"1/301",ev:5319,rate:116.5,time:40,jikyu:7929,s:2854},{g:500,hr:"1/286",ev:6279,rate:119.9,time:39,jikyu:9556,s:2228},{g:550,hr:"1/266",ev:7049,rate:123.2,time:38,jikyu:11133,s:1729},{g:600,hr:"1/250",ev:8055,rate:127.2,time:37,jikyu:13049,s:1336},{g:650,hr:"1/232",ev:7769,rate:127.7,time:35,jikyu:13289,s:997},{g:700,hr:"1/209",ev:7637,rate:129.2,time:33,jikyu:14022,s:716},{g:750,hr:"1/189",ev:9286,rate:136.2,time:32,jikyu:17365,s:507},{g:800,hr:"1/156",ev:10718,rate:145.1,time:30,jikyu:21642,s:372},{g:850,hr:"1/125",ev:10974,rate:151.2,time:27,jikyu:24565,s:264},{g:900,hr:"1/89",ev:10713,rate:158.4,time:23,jikyu:28053,s:184},{g:950,hr:"1/50",ev:12716,rate:177.3,time:21,jikyu:37108,s:115}],
+      "設定変更後 1スルー以降 CZ0〜299G":[{g:80,hr:"1/470",ev:-1109,rate:97.4,time:53,jikyu:-1264,s:646},{g:100,hr:"1/452",ev:-415,rate:99.0,time:51,jikyu:-484,s:1045},{g:150,hr:"1/446",ev:-500,rate:98.8,time:51,jikyu:-591,s:1978},{g:200,hr:"1/440",ev:262,rate:100.7,time:50,jikyu:312,s:2621},{g:250,hr:"1/427",ev:660,rate:101.7,time:49,jikyu:801,s:2973},{g:300,hr:"1/419",ev:1236,rate:103.1,time:49,jikyu:1510,s:3125},{g:350,hr:"1/408",ev:1848,rate:104.8,time:48,jikyu:2296,s:3100},{g:400,hr:"1/392",ev:2657,rate:107.0,time:47,jikyu:3370,s:2896},{g:450,hr:"1/373",ev:3147,rate:108.6,time:46,jikyu:4140,s:2585},{g:500,hr:"1/356",ev:3956,rate:111.1,time:44,jikyu:5343,s:2318},{g:550,hr:"1/328",ev:4671,rate:113.8,time:42,jikyu:6637,s:2073},{g:600,hr:"1/304",ev:5364,rate:116.7,time:40,jikyu:7996,s:1894},{g:650,hr:"1/275",ev:6689,rate:121.9,time:38,jikyu:10507,s:1713},{g:700,hr:"1/246",ev:7004,rate:124.6,time:36,jikyu:11817,s:1533},{g:750,hr:"1/211",ev:8717,rate:132.9,time:33,jikyu:15774,s:1381},{g:800,hr:"1/174",ev:9597,rate:140.0,time:30,jikyu:19195,s:1261},{g:850,hr:"1/133",ev:11974,rate:154.2,time:28,jikyu:26019,s:1164},{g:900,hr:"1/90",ev:13023,rate:167.6,time:24,jikyu:32441,s:1074},{g:950,hr:"1/46",ev:14665,rate:186.6,time:21,jikyu:41582,s:869}],
+    },
+  },
+  // ─── 2025年新台 ─────────────────────────────────────────────────────────
+  // ─── 2024年新台 ─────────────────────────────────────────────────────────
+  // ─── ドキュメントより追加（2026年5月〜2025年10月） ────────────────────────────
+  {id:"bio3",       name:"スマスロ バイオハザードRE:3",          kana:"すますろばいおはざーどれすりー",      maker:"エンターライズ",  type:"AT",  isSmaSlo:true,  tenjo:888, junzo:7.5, kaiwaari6:113.1, tags:["スマスロ","2026年新台","人気IP"],        conditionAxes:STD_AXES,evTable:[]},
+  {id:"superrio",   name:"スマスロスーパーリオエース2",            kana:"すますろすーぱーりおえーすつー",       maker:"山佐ネクスト",    type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:112.1, tags:["スマスロ","2026年新台"],                conditionAxes:STD_AXES,evTable:[]},
+  {id:"tact",       name:"Lタクトオーパス デスティニー",           kana:"えるたくとおーぱすですてぃにー",       maker:"アムテックス",    type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:113.5, tags:["スマスロ","2026年新台"],                conditionAxes:STD_AXES,evTable:[]},
+  {
+    id:"bigdream", name:"スマスロ ビッグドリーム THE GOLDEN PUSHER", kana:"すますろびっぐどりーむざごーるでんぷっしゃー",
+    maker:"サミー", type:"AT", isSmaSlo:true, tenjo:1499, junzo:null, kaiwaari6:111.3,
+    tags:["スマスロ","2026年新台"],
+    conditionAxes:[
+      {label:"分類",    options:["AT間天井期待値"]},
+      {label:"状態・条件",options:["下位AT後 直撃なし 直撃4000G以下 差枚-2000枚以下","下位AT後 直撃あり 直撃不問 差枚0枚以下","上位AT後","設定変更後"]},
+    ],
+    nerai:"直撃間通常G数と有利区間差枚で狙い目が変化。差枚マイナスほど平均出玉大。2000〜3000G付近が最も直撃しやすい。ボール・ステーション情報必確認。",
+    defaultStrategies:[
+      {id:"bd_tenjo",title:"AT間天井狙い",rating:5,desc:"天井1499G+α。直撃間G数・差枚・前回AT種別で狙い目変化。\n下位AT後直撃なし4000G以下 差枚-2000枚以下→75G / -999〜0枚→330G / +1枚以上→635G\n下位AT後直撃あり4000G以下 差枚0枚以下→255G\n上位AT後→250G / 設定変更後→210G",targets:[{label:"下位AT後直撃なし差枚-2000枚以下",value:"AT間75Gから"},{label:"上位AT後",value:"AT間250Gから"},{label:"設定変更後",value:"AT間210Gから"}],yameDoki:"AT当選まで打ち、AT当選時のやめどきを参照。"},
+      {id:"bd_hiki",title:"引き戻し区間狙い",rating:5,desc:"AT終了後は引き戻し区間へ。下位AT後前回1401枚以上かつ0スルー→CZ当選率アップ。上位AT後0スルー→AT直撃抽選あり。77G内未当選かつボール未落下→落下まで続行。",targets:[{label:"下位AT後前回1401枚以上 0スルー",value:"AT間0Gから"},{label:"上位AT後 0スルー",value:"AT間0Gから"}],yameDoki:"CZ当選または77G後、ボール落下確認後やめ。"},
+      {id:"bd_ball",title:"ボール狙い（赤・金）",rating:4,desc:"液晶上の赤または金ボールがある台。赤→80%で1stジャッジ突破。金→上位CZ「ドリームジャックポットチャンス」濃厚。",targets:[{label:"赤または金ボールあり台",value:"ボール落下まで続行"}],yameDoki:"ボール落下からCZ・上位CZ当選まで打ち、やめどき詳細参照。"},
+      {id:"bd_shiji",title:"示唆演出狙い",rating:5,desc:"CZ・AT終了時の特定画面で天井短縮示唆。ボイス「ファイブ〜ワン」→ボール天井解放濃厚。アイキャッチ「キリン柄」→天井333G+ボール天井到達済み濃厚。必フォロー。",targets:[{label:"上位AT終了後 天井短縮画面",value:"555G以下濃厚"},{label:"アイキャッチ「キリン柄」",value:"333G+ボール天井 → 必フォロー"},{label:"ボイス ファイブ〜ワン",value:"ボール天井到達 → 必フォロー"}],yameDoki:"AT当選まで打ち、AT当選時のやめどきを参照。"},
+    ],
+    datasets:{
+      "下位AT後 直撃なし 直撃4000G以下 差枚-2000枚以下":[{g:1,hr:"1/642",ev:2046,rate:104.4,time:58,jikyu:2122,s:3592},{g:50,hr:"1/647",ev:2299,rate:104.9,time:59,jikyu:2355,s:3280},{g:100,hr:"1/618",ev:3101,rate:106.9,time:57,jikyu:3293,s:3153},{g:150,hr:"1/593",ev:3791,rate:108.7,time:55,jikyu:4163,s:3009},{g:200,hr:"1/567",ev:4682,rate:111.1,time:53,jikyu:5321,s:2870},{g:250,hr:"1/549",ev:5561,rate:113.5,time:52,jikyu:6468,s:2695},{g:300,hr:"1/535",ev:5961,rate:114.7,time:51,jikyu:7068,s:2499},{g:350,hr:"1/526",ev:6107,rate:115.2,time:50,jikyu:7313,s:2283},{g:400,hr:"1/518",ev:6727,rate:116.9,time:50,jikyu:8100,s:2082},{g:450,hr:"1/501",ev:7543,rate:119.3,time:49,jikyu:9271,s:1933},{g:500,hr:"1/483",ev:8378,rate:122.0,time:48,jikyu:10541,s:1796},{g:550,hr:"1/507",ev:8214,rate:120.7,time:50,jikyu:9915,s:1527},{g:600,hr:"1/493",ev:8890,rate:122.8,time:49,jikyu:10946,s:1412},{g:650,hr:"1/475",ev:9553,rate:125.2,time:47,jikyu:12083,s:1312},{g:700,hr:"1/465",ev:10007,rate:126.8,time:47,jikyu:12856,s:1195},{g:750,hr:"1/446",ev:10730,rate:129.4,time:46,jikyu:14128,s:1101},{g:800,hr:"1/422",ev:11850,rate:133.6,time:44,jikyu:16143,s:1027},{g:850,hr:"1/406",ev:12319,rate:135.8,time:43,jikyu:17192,s:933},{g:900,hr:"1/386",ev:13145,rate:139.4,time:42,jikyu:18901,s:854},{g:950,hr:"1/360",ev:13745,rate:143.3,time:40,jikyu:20768,s:793}],
+      "下位AT後 直撃あり 直撃不問 差枚0枚以下":[{g:1,hr:"1/651",ev:-76,rate:99.8,time:55,jikyu:-83,s:6482},{g:50,hr:"1/671",ev:-409,rate:99.1,time:57,jikyu:-432,s:5822},{g:100,hr:"1/644",ev:338,rate:100.8,time:55,jikyu:370,s:5577},{g:150,hr:"1/619",ev:965,rate:102.3,time:53,jikyu:1093,s:5315},{g:200,hr:"1/591",ev:1491,rate:103.7,time:51,jikyu:1759,s:5073},{g:250,hr:"1/571",ev:2292,rate:105.8,time:50,jikyu:2773,s:4762},{g:300,hr:"1/556",ev:2990,rate:107.7,time:49,jikyu:3681,s:4416},{g:350,hr:"1/551",ev:3410,rate:108.8,time:49,jikyu:4213,s:4015},{g:400,hr:"1/537",ev:4074,rate:110.7,time:48,jikyu:5130,s:3717},{g:450,hr:"1/517",ev:4688,rate:112.6,time:46,jikyu:6066,s:3459},{g:500,hr:"1/497",ev:5355,rate:114.8,time:45,jikyu:7114,s:3207},{g:550,hr:"1/532",ev:4967,rate:113.1,time:48,jikyu:6272,s:2688},{g:600,hr:"1/513",ev:5603,rate:115.1,time:46,jikyu:7243,s:2490},{g:650,hr:"1/492",ev:5906,rate:116.5,time:45,jikyu:7904,s:2317},{g:700,hr:"1/473",ev:6649,rate:119.0,time:44,jikyu:9122,s:2134},{g:750,hr:"1/452",ev:7517,rate:122.1,time:42,jikyu:10619,s:1972},{g:800,hr:"1/430",ev:7945,rate:124.2,time:41,jikyu:11630,s:1815},{g:850,hr:"1/409",ev:8944,rate:128.2,time:40,jikyu:13543,s:1672},{g:900,hr:"1/382",ev:9744,rate:132.2,time:38,jikyu:15464,s:1549},{g:950,hr:"1/360",ev:10725,rate:136.6,time:37,jikyu:17552,s:1399}],
+      "上位AT後":[{g:80,hr:"1/557",ev:-1434,rate:96.3,time:48,jikyu:-1776,s:1650},{g:100,hr:"1/544",ev:-943,rate:97.5,time:48,jikyu:-1188,s:1623},{g:150,hr:"1/513",ev:-54,rate:99.9,time:46,jikyu:-71,s:1543},{g:200,hr:"1/484",ev:786,rate:102.2,time:44,jikyu:1079,s:1464},{g:250,hr:"1/448",ev:1964,rate:106.0,time:41,jikyu:2863,s:1408},{g:300,hr:"1/426",ev:2618,rate:108.2,time:40,jikyu:3957,s:1302},{g:350,hr:"1/420",ev:2977,rate:109.5,time:39,jikyu:4546,s:1162},{g:400,hr:"1/395",ev:4106,rate:113.6,time:38,jikyu:6533,s:1081},{g:450,hr:"1/364",ev:5134,rate:118.0,time:36,jikyu:8663,s:1017},{g:500,hr:"1/334",ev:6317,rate:123.5,time:34,jikyu:11300,s:949},{g:550,hr:"1/366",ev:5495,rate:119.2,time:36,jikyu:9210,s:732},{g:600,hr:"1/331",ev:6508,rate:124.4,time:33,jikyu:11707,s:691},{g:650,hr:"1/293",ev:7660,rate:131.2,time:31,jikyu:14965,s:655},{g:700,hr:"1/266",ev:8440,rate:136.7,time:29,jikyu:17602,s:592},{g:750,hr:"1/231",ev:9847,rate:146.8,time:26,jikyu:22467,s:552},{g:800,hr:"1/195",ev:11414,rate:159.8,time:24,jikyu:28694,s:509},{g:850,hr:"1/154",ev:12665,rate:175.8,time:21,jikyu:36399,s:473},{g:900,hr:"1/111",ev:14257,rate:199.7,time:18,jikyu:47879,s:436},{g:950,hr:"1/64",ev:15789,rate:237.2,time:14,jikyu:65871,s:410},{g:1000,hr:"1/376",ev:10809,rate:135.8,time:38,jikyu:17208,s:14}],
+      "設定変更後":[{g:0,hr:"1/555",ev:-1237,rate:97.0,time:51,jikyu:-1455,s:5520},{g:50,hr:"1/533",ev:-366,rate:99.1,time:49,jikyu:-445,s:5230},{g:100,hr:"1/519",ev:288,rate:100.7,time:49,jikyu:356,s:4865},{g:150,hr:"1/499",ev:1122,rate:103.0,time:47,jikyu:1430,s:4574},{g:200,hr:"1/476",ev:2009,rate:105.5,time:45,jikyu:2653,s:4313},{g:250,hr:"1/453",ev:2796,rate:108.0,time:44,jikyu:3840,s:4057},{g:300,hr:"1/426",ev:3761,rate:111.3,time:42,jikyu:5416,s:3840},{g:350,hr:"1/419",ev:3937,rate:112.0,time:41,jikyu:5740,s:3446},{g:400,hr:"1/394",ev:4954,rate:115.7,time:39,jikyu:7557,s:3230},{g:450,hr:"1/363",ev:6050,rate:120.4,time:37,jikyu:9793,s:3058},{g:500,hr:"1/334",ev:7071,rate:125.4,time:35,jikyu:12182,s:2874},{g:550,hr:"1/362",ev:6417,rate:121.6,time:37,jikyu:10379,s:2234},{g:600,hr:"1/330",ev:7599,rate:127.3,time:35,jikyu:13111,s:2111},{g:650,hr:"1/297",ev:8835,rate:134.2,time:32,jikyu:16395,s:1993},{g:700,hr:"1/266",ev:10216,rate:142.4,time:30,jikyu:20341,s:1853},{g:750,hr:"1/228",ev:11668,rate:153.2,time:27,jikyu:25519,s:1751},{g:800,hr:"1/190",ev:12717,rate:165.1,time:24,jikyu:31261,s:1645},{g:850,hr:"1/149",ev:14192,rate:183.1,time:21,jikyu:39872,s:1552},{g:900,hr:"1/105",ev:15666,rate:208.3,time:18,jikyu:51962,s:1456},{g:950,hr:"1/59",ev:17482,rate:248.1,time:15,jikyu:71104,s:1365}],
+    },
+  },
+  {
+    id:"milliongod", name:"スマスロ ミリオンゴッド-神々の軌跡-", kana:"すますろみりおんごっどかみがみのきせき",
+    maker:"ミズホ", type:"AT", isSmaSlo:true, tenjo:1480, junzo:7.0, kaiwaari6:114.6,
+    tags:["スマスロ","2026年新台","GG連チャン"],
+    conditionAxes:[
+      {label:"分類",    options:["AT間天井期待値"]},
+      {label:"状態・条件",options:["AT後 単発","AT後 2連","AT後 3連","AT後 4連以上・赤7・天井当選","設定変更後"]},
+    ],
+    nerai:"天井1480G+α（510G・1000G振り分けあり）。前回・前々回のAT連数と初当り契機でAT平均出玉に差あり。有利切れ狙い（差枚+1200〜+2000枚）が最も評価高い。",
+    defaultStrategies:[
+      {id:"mg_tenjo",title:"AT間天井狙い",rating:2,
+       desc:"通常時最大1480G+αでAT天井。510G・1000Gにも振り分けあり（設定変更後35%で1000G以下）。前回・前々回のAT連数で狙い目Gが大きく変化。\n\n前々回4連以上・赤7・天井×前回同じ→DC375G / 前回以外→DC530G\n前回単発→DC690G / 前回2連→DC620G / 前回3連→DC640G / 前回4連以上等→DC375G\n設定変更後→DC380G",
+       targets:[{label:"前々回4連以上×前回同じ",value:"DC375Gから"},{label:"前回単発",value:"DC690Gから"},{label:"設定変更後",value:"DC380Gから"}],
+       yameDoki:"AT当選まで打ち、AT「ゴッドゲーム」当選時のやめどきを参照。"},
+      {id:"mg_yurikit",title:"有利切れ狙い",rating:4,
+       desc:"最低有利差枚が+1200〜+2000枚の台は、差枚が+1000枚を下回るまで打つと有利切れ恩恵でAT平均出玉が大きく上昇。最低有利差枚の計算方法を必ず確認してから狙うこと（計算方法を誤るとリスク大）。",
+       targets:[{label:"最低有利差枚+1200〜+2000枚",value:"差枚が+1000枚以下になるまで"}],
+       yameDoki:"最低有利差枚+1000枚以下になったら前兆確認後やめ。AT当選時はやめどき詳細参照。"},
+      {id:"mg_kidou",title:"規定ゲーム数狙い（設定変更後510G）",rating:2,
+       desc:"設定変更後のみ510Gをピンポイントで狙える。AT後は狙い不可。AT非当選時は前兆なしが多く528Gまでに告知が多い模様。",
+       targets:[{label:"設定変更後",value:"AT間天井狙いへ（510G付近フォロー）"}],
+       yameDoki:"510G到達後、前兆なし確認後やめ。"},
+      {id:"mg_highmode",title:"高モード狙い",rating:2,
+       desc:"アクロポリスステージ滞在・高モード示唆の液晶出目（468/38V/461等）・ブラックホール演出・光の風演出などで高モード判断。高モードほどAT当選率が高く天国モードはループストックのチャンス。",
+       targets:[{label:"アクロポリスステージ滞在",value:"高モード示唆 → 狙える"},{label:"高モード液晶出目確認",value:"モードが下がるまで続行"}],
+       yameDoki:"モード下降を確認するまで続行。AT当選時はやめどき詳細参照。"},
+      {id:"mg_ura",title:"裏天国狙い",rating:1,
+       desc:"アルテミスの矢+リプレイ否定、雷演出+奇数図柄非テンパイ等の演出が複数回出現時に裏天国滞在濃厚。裏天国は高確率でAT当選に期待でき、ループストックのチャンスでもある。",
+       targets:[{label:"アルテミスの矢+リプレイ否定（複数回）",value:"裏天国濃厚 → フォロー"}],
+       yameDoki:"裏天国から転落と思われるまで続行。転落目安：演出なし50G（アルテミス後）or 30G（雷後）。"},
+      {id:"mg_gaia",title:"ガイアモード天国狙い",rating:1,
+       desc:"ガイアモード天国滞在中は規定回数が3回以内・移行率アップ・75%ループ。陽炎演出+全黄図柄ハズレ・0ハサミ奇数・0V7等の出目で天国期待大。",
+       targets:[{label:"ガイアモード天国示唆演出",value:"ガイアナビ3回以内周期到達 or ガイアナビ3回成立かつ周期非到達まで"}],
+       yameDoki:"ガイアモード狙いのやめどきを参照。"},
+    ],
+    datasets:{
+      "AT後 単発":[
+        {g:24, hr:"1/474",ev:-3770,rate:89.4,time:44,jikyu:-5086,s:24343},
+        {g:50, hr:"1/508",ev:-4658,rate:87.6,time:47,jikyu:-5933,s:21496},
+        {g:100,hr:"1/503",ev:-4414,rate:88.2,time:47,jikyu:-5651,s:19524},
+        {g:150,hr:"1/498",ev:-4078,rate:89.0,time:47,jikyu:-5258,s:17773},
+        {g:200,hr:"1/491",ev:-3681,rate:90.0,time:46,jikyu:-4791,s:16206},
+        {g:250,hr:"1/482",ev:-3289,rate:91.0,time:46,jikyu:-4334,s:14799},
+        {g:300,hr:"1/473",ev:-2871,rate:92.0,time:45,jikyu:-3837,s:13519},
+        {g:350,hr:"1/459",ev:-2395,rate:93.2,time:44,jikyu:-3273,s:12438},
+        {g:400,hr:"1/447",ev:-1873,rate:94.6,time:43,jikyu:-2609,s:11375},
+        {g:450,hr:"1/434",ev:-1214,rate:96.4,time:42,jikyu:-1725,s:10400},
+        {g:500,hr:"1/425",ev:-764, rate:97.7,time:42,jikyu:-1099,s:9369},
+        {g:550,hr:"1/411",ev:-72,  rate:99.8,time:41,jikyu:-106, s:8541},
+        {g:600,hr:"1/402",ev:409,  rate:101.3,time:40,jikyu:611, s:7673},
+        {g:650,hr:"1/387",ev:1060, rate:103.4,time:39,jikyu:1621,s:6959},
+        {g:700,hr:"1/373",ev:1738, rate:105.7,time:38,jikyu:2723,s:6284},
+        {g:750,hr:"1/360",ev:2498, rate:108.3,time:38,jikyu:3992,s:5629},
+        {g:800,hr:"1/346",ev:3155, rate:110.8,time:37,jikyu:5169,s:5038},
+        {g:850,hr:"1/332",ev:4067, rate:114.2,time:36,jikyu:6813,s:4490},
+        {g:900,hr:"1/319",ev:4694, rate:116.8,time:35,jikyu:8060,s:3967},
+        {g:950,hr:"1/302",ev:5674, rate:120.9,time:34,jikyu:10018,s:3521},
+      ],
+      "AT後 2連":[
+        {g:24, hr:"1/479",ev:-2544,rate:93.0,time:46,jikyu:-3339,s:3830},
+        {g:50, hr:"1/512",ev:-3697,rate:90.4,time:48,jikyu:-4606,s:3388},
+        {g:100,hr:"1/508",ev:-3255,rate:91.5,time:48,jikyu:-4071,s:3084},
+        {g:150,hr:"1/500",ev:-3086,rate:91.9,time:47,jikyu:-3909,s:2821},
+        {g:200,hr:"1/493",ev:-2665,rate:92.9,time:47,jikyu:-3408,s:2575},
+        {g:250,hr:"1/484",ev:-2511,rate:93.2,time:46,jikyu:-3259,s:2352},
+        {g:300,hr:"1/472",ev:-2048,rate:94.4,time:45,jikyu:-2708,s:2161},
+        {g:350,hr:"1/458",ev:-1388,rate:96.1,time:44,jikyu:-1876,s:1992},
+        {g:400,hr:"1/444",ev:-815, rate:97.7,time:43,jikyu:-1127,s:1829},
+        {g:450,hr:"1/434",ev:-268, rate:99.2,time:43,jikyu:-375, s:1657},
+        {g:500,hr:"1/422",ev:228,  rate:100.7,time:42,jikyu:325, s:1506},
+        {g:550,hr:"1/410",ev:930,  rate:102.8,time:41,jikyu:1352,s:1366},
+        {g:600,hr:"1/395",ev:1609, rate:105.0,time:40,jikyu:2396,s:1243},
+        {g:650,hr:"1/385",ev:2057, rate:106.5,time:40,jikyu:3117,s:1114},
+        {g:700,hr:"1/373",ev:2840, rate:109.1,time:39,jikyu:4373,s:998},
+        {g:750,hr:"1/358",ev:3739, rate:112.3,time:38,jikyu:5891,s:900},
+        {g:800,hr:"1/344",ev:4628, rate:115.5,time:37,jikyu:7433,s:804},
+        {g:850,hr:"1/328",ev:5151, rate:117.8,time:36,jikyu:8559,s:720},
+        {g:900,hr:"1/312",ev:6103, rate:121.7,time:35,jikyu:10417,s:641},
+        {g:950,hr:"1/296",ev:6913, rate:125.3,time:34,jikyu:12155,s:567},
+      ],
+      "AT後 3連":[
+        {g:24, hr:"1/480",ev:-2533,rate:93.1,time:46,jikyu:-3320,s:912},
+        {g:50, hr:"1/498",ev:-3093,rate:91.8,time:47,jikyu:-3941,s:831},
+        {g:100,hr:"1/494",ev:-2664,rate:92.9,time:47,jikyu:-3401,s:753},
+        {g:150,hr:"1/492",ev:-2773,rate:92.6,time:47,jikyu:-3560,s:679},
+        {g:200,hr:"1/484",ev:-2794,rate:92.4,time:46,jikyu:-3644,s:619},
+        {g:250,hr:"1/471",ev:-2040,rate:94.4,time:45,jikyu:-2708,s:570},
+        {g:300,hr:"1/455",ev:-1547,rate:95.6,time:44,jikyu:-2113,s:528},
+        {g:350,hr:"1/438",ev:-1281,rate:96.2,time:43,jikyu:-1806,s:487},
+        {g:400,hr:"1/436",ev:-1770,rate:94.7,time:42,jikyu:-2524,s:433},
+        {g:450,hr:"1/418",ev:-1142,rate:96.5,time:41,jikyu:-1682,s:400},
+        {g:500,hr:"1/407",ev:-549, rate:98.3,time:40,jikyu:-822, s:361},
+        {g:550,hr:"1/395",ev:415,  rate:101.3,time:40,jikyu:631, s:326},
+        {g:600,hr:"1/389",ev:944,  rate:103.0,time:39,jikyu:1441,s:289},
+        {g:650,hr:"1/378",ev:1822, rate:105.9,time:39,jikyu:2817,s:259},
+        {g:700,hr:"1/366",ev:2891, rate:109.4,time:38,jikyu:4530,s:232},
+        {g:750,hr:"1/366",ev:3022, rate:109.8,time:38,jikyu:4722,s:200},
+        {g:800,hr:"1/357",ev:3668, rate:112.1,time:38,jikyu:5795,s:177},
+        {g:850,hr:"1/355",ev:4572, rate:114.9,time:38,jikyu:7150,s:153},
+        {g:900,hr:"1/343",ev:5211, rate:117.3,time:38,jikyu:8310,s:136},
+        {g:950,hr:"1/346",ev:5963, rate:119.4,time:38,jikyu:9332,s:115},
+      ],
+      "AT後 4連以上・赤7・天井当選":[
+        {g:24, hr:"1/504",ev:40,   rate:100.1,time:50,jikyu:48,  s:4098},
+        {g:50, hr:"1/522",ev:-441, rate:98.9,time:51,jikyu:-517,s:3745},
+        {g:100,hr:"1/511",ev:-41,  rate:99.9,time:50,jikyu:-49, s:3458},
+        {g:150,hr:"1/503",ev:94,   rate:100.2,time:50,jikyu:113,s:3172},
+        {g:200,hr:"1/497",ev:764,  rate:101.9,time:49,jikyu:926,s:2891},
+        {g:250,hr:"1/488",ev:1021, rate:102.6,time:49,jikyu:1255,s:2646},
+        {g:300,hr:"1/475",ev:1525, rate:104.0,time:48,jikyu:1910,s:2438},
+        {g:350,hr:"1/464",ev:1711, rate:104.6,time:47,jikyu:2185,s:2231},
+        {g:400,hr:"1/455",ev:1989, rate:105.4,time:46,jikyu:2577,s:2028},
+        {g:450,hr:"1/445",ev:2426, rate:106.6,time:46,jikyu:3191,s:1845},
+        {g:500,hr:"1/437",ev:2456, rate:106.8,time:45,jikyu:3280,s:1665},
+        {g:550,hr:"1/427",ev:2687, rate:107.6,time:44,jikyu:3660,s:1511},
+        {g:600,hr:"1/413",ev:2718, rate:107.9,time:43,jikyu:3815,s:1378},
+        {g:650,hr:"1/397",ev:3731, rate:111.1,time:42,jikyu:5345,s:1258},
+        {g:700,hr:"1/387",ev:4112, rate:112.5,time:41,jikyu:5990,s:1126},
+        {g:750,hr:"1/373",ev:4841, rate:115.0,time:40,jikyu:7201,s:1016},
+        {g:800,hr:"1/356",ev:5933, rate:118.8,time:39,jikyu:9042,s:921},
+        {g:850,hr:"1/342",ev:6701, rate:121.8,time:38,jikyu:10444,s:823},
+        {g:900,hr:"1/332",ev:7055, rate:123.4,time:38,jikyu:11213,s:724},
+        {g:950,hr:"1/321",ev:8185, rate:127.4,time:37,jikyu:13138,s:635},
+      ],
+      "設定変更後":[
+        {g:0,  hr:"1/514",ev:-2885,rate:92.6,time:49,jikyu:-3545,s:3720},
+        {g:50, hr:"1/511",ev:-2758,rate:92.9,time:49,jikyu:-3406,s:3384},
+        {g:100,hr:"1/492",ev:-2146,rate:94.3,time:47,jikyu:-2728,s:3167},
+        {g:150,hr:"1/476",ev:-1502,rate:95.9,time:46,jikyu:-1954,s:2937},
+        {g:200,hr:"1/454",ev:-752, rate:97.9,time:44,jikyu:-1014,s:2755},
+        {g:250,hr:"1/440",ev:-165, rate:99.5,time:43,jikyu:-228, s:2533},
+        {g:300,hr:"1/420",ev:575,  rate:101.7,time:42,jikyu:821, s:2349},
+        {g:350,hr:"1/403",ev:1121, rate:103.4,time:41,jikyu:1650,s:2154},
+        {g:400,hr:"1/383",ev:1889, rate:106.0,time:39,jikyu:2878,s:1980},
+        {g:450,hr:"1/363",ev:2885, rate:109.5,time:38,jikyu:4543,s:1815},
+        {g:500,hr:"1/401",ev:1763, rate:105.4,time:41,jikyu:2582,s:1403},
+        {g:550,hr:"1/392",ev:1770, rate:105.5,time:40,jikyu:2647,s:1257},
+        {g:600,hr:"1/376",ev:2578, rate:108.2,time:39,jikyu:3953,s:1141},
+        {g:650,hr:"1/361",ev:3334, rate:110.9,time:38,jikyu:5246,s:1030},
+        {g:700,hr:"1/350",ev:4215, rate:114.0,time:38,jikyu:6714,s:913},
+        {g:750,hr:"1/335",ev:4871, rate:116.6,time:37,jikyu:7988,s:819},
+        {g:800,hr:"1/319",ev:6007, rate:121.0,time:36,jikyu:10057,s:729},
+        {g:850,hr:"1/302",ev:7365, rate:126.3,time:35,jikyu:12618,s:650},
+        {g:900,hr:"1/277",ev:8652, rate:132.4,time:33,jikyu:15535,s:591},
+        {g:950,hr:"1/256",ev:9220, rate:136.2,time:32,jikyu:17370,s:523},
+      ],
+    },
+  },
+  {id:"animaldochi",name:"アニマルスロット ドッチ",                kana:"あにまるすろっとどっち",               maker:"北電子",          type:"AT",  isSmaSlo:false, tenjo:null,junzo:null,kaiwaari6:108.2, tags:["2026年新台"],                           conditionAxes:STD_AXES,evTable:[]},
+  {id:"triplecrwn", name:"LBトリプルクラウンセブン",               kana:"えるびーとりぷるくらうんせぶん",        maker:"岡崎産業",        type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:112.1, tags:["スマスロ","2026年新台"],                conditionAxes:STD_AXES,evTable:[]},
+  {id:"enen2",      name:"Lパチスロ炎炎ノ消防隊2",                 kana:"えるぱちすろえんえんのしょうぼうたいつー",maker:"SANKYO",         type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:114.9, tags:["スマスロ","2026年新台","人気IP"],        conditionAxes:STD_AXES,evTable:[]},
+  {id:"baki",       name:"L範馬刃牙",                              kana:"えるはんまばき",                       maker:"オリンピア",      type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:110.6, tags:["スマスロ","2026年新台","人気IP"],        conditionAxes:STD_AXES,evTable:[]},
+  {id:"goblin2",    name:"スマスロ ゴブリンスレイヤーⅡ",           kana:"すますろごぶりんすれいやーつー",        maker:"JFJ",             type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:113.2, tags:["スマスロ","2026年新台"],                conditionAxes:STD_AXES,evTable:[]},
+  {
+    id:"tekken6", name:"スマスロ鉄拳6", kana:"すますろてっけんろく",
+    maker:"山佐", type:"AT", isSmaSlo:true, tenjo:900, junzo:null, kaiwaari6:114.9,
+    tags:["スマスロ","2026年新台","人気IP","ボーナス間天井"],
+    nerai:"ボーナス間天井900pt（設定変更後500pt）。スルー回数天井：下位AT後2スルーで174ptから・設定変更後0スルーで156ptから即プラス。上位AT後は1スルー後が激熱。",
+    conditionAxes:[
+      {label:"分類",      options:["ボーナス間天井期待値","AT当選まで期待値"]},
+      {label:"状態",      options:["下位AT後","上位AT後","設定変更後"]},
+      {label:"スルー回数",options:["0スルー","1スルー","2スルー","3スルー"]},
+    ],
+    defaultStrategies:[
+      {id:"t6_tenjo",title:"ボーナス間天井狙い",rating:4,
+       desc:"ボーナス間天井900pt（設定変更後500pt）。\n\n【下位AT後】0スルー→液晶660ptから / 1スルー→液晶650ptから / 2スルー以降→スルー回数天井狙いへ\n【上位AT後】0スルー→液晶660ptから / 1スルー以降→スルー回数天井狙いへ\n【設定変更後】不問→スルー回数天井狙いへ",
+       targets:[{label:"下位AT後 0スルー",value:"液晶660ptから"},{label:"上位AT後 0スルー",value:"液晶660ptから"}],
+       yameDoki:"ボーナスorAT当選まで打ちやめどき詳細を参照。"},
+      {id:"t6_slru",title:"ボーナススルー回数天井狙い",rating:4,
+       desc:"AT非当選ボーナスが3回連続→4回目ボーナスが赤7でAT確定（下位AT後）。上位AT後・設定変更後はスルー2回短縮。\n\n【下位AT後】2スルー→174ptから / 3スルー→0ptから\n【上位AT後】1スルー→156ptから / 2スルー→0ptから\n【設定変更後】0スルー→156ptから / 1スルー以降→0ptから",
+       targets:[{label:"下位AT後 2スルー",value:"液晶174ptから"},{label:"設定変更後 0スルー",value:"液晶156ptから"}],
+       yameDoki:"AT当選まで打ちやめどき詳細を参照。"},
+      {id:"t6_zone",title:"規定ポイント狙い（100/300/500ptゾーン）",rating:3,
+       desc:"100pt・300pt・500ptは各モードで当選率が高いゾーン。各状態・スルー数に応じた狙い目を確認。",
+       targets:[{label:"100ptゾーン",value:"90ptから"},{label:"300ptゾーン",value:"290ptから"},{label:"500ptゾーン",value:"490ptから"}],
+       yameDoki:"ゾーン前兆終了まで打ち非当選時やめ。"},
+      {id:"t6_czmod",title:"CZモード狙い",rating:3,
+       desc:"仁ステージ移行でCZモードD以上濃厚、平八ステージ移行でCZモードE濃厚。CZ当選まで続行可。",
+       targets:[{label:"仁/平八ステージ移行",value:"CZ当選まで"}],
+       yameDoki:"CZ当選または有利区間切れまで続行。"},
+      {id:"t6_kijin",title:"木人演出・木人セリフ狙い",rating:3,
+       desc:"鉄拳ゾーン失敗後サブ液晶に修羅/青龍/拳王/鉄拳王が出現→続行。木人セリフ青→368ptから / 緑・赤→0ptから",
+       targets:[{label:"木人演出",value:"ボーナスorAT当選まで"},{label:"木人セリフ青",value:"368ptから"}],
+       yameDoki:"ボーナスorAT当選まで。"},
+      {id:"t6_hiki",title:"引き戻し区間狙い",rating:3,
+       desc:"AT終了後・差枚+2000枚以上・液晶60pt以内の台。液晶99pt+αまで引き戻し区間。",
+       targets:[{label:"AT終了後 差枚+2000枚以上 60pt以内",value:"引き戻し区間終了まで"}],
+       yameDoki:"前兆なし確認後やめ。"},
+      {id:"t6_boost",title:"やめどき注意：鉄拳ブースト・ポイント色",rating:0,
+       desc:"鉄拳ブースト中（レア役高確率）→終了まで必ずフォロー。鉄拳ポイント色が白以外→白に戻るまで続行。",
+       targets:[{label:"鉄拳ブースト中/ポイント色白以外",value:"終了・白確認まで必ず続行"}],
+       yameDoki:"終了確認後に各狙い目を参照。"},
+    ],
+    datasets:{
+      "ボーナス間天井期待値_下位AT後_0スルー":[
+        {g:1,  hr:"1/221",ev:-1113,rate:94.9,time:27,jikyu:-2471, s:174021},
+        {g:50, hr:"1/241",ev:-2478,rate:88.9,time:28,jikyu:-5317, s:124266},
+        {g:100,hr:"1/262",ev:-3113,rate:86.8,time:30,jikyu:-6321, s:89024},
+        {g:150,hr:"1/242",ev:-2512,rate:88.8,time:28,jikyu:-5381, s:77544},
+        {g:200,hr:"1/228",ev:-2058,rate:90.5,time:27,jikyu:-4584, s:64607},
+        {g:250,hr:"1/237",ev:-2311,rate:89.6,time:28,jikyu:-5013, s:47682},
+        {g:300,hr:"1/238",ev:-2373,rate:89.3,time:28,jikyu:-5128, s:37019},
+        {g:350,hr:"1/219",ev:-1770,rate:91.6,time:26,jikyu:-4043, s:31560},
+        {g:400,hr:"1/203",ev:-1277,rate:93.6,time:25,jikyu:-3053, s:25862},
+        {g:450,hr:"1/184",ev:-657, rate:96.5,time:24,jikyu:-1664, s:21200},
+        {g:500,hr:"1/160",ev:28,   rate:100.2,time:22,jikyu:77,   s:17562},
+        {g:550,hr:"1/135",ev:809,  rate:105.1,time:20,jikyu:2440, s:13969},
+        {g:600,hr:"1/111",ev:1519, rate:110.5,time:18,jikyu:5060, s:10340},
+        {g:650,hr:"1/88", ev:2377, rate:118.0,time:16,jikyu:8653, s:6615},
+      ],
+      "ボーナス間天井期待値_下位AT後_1スルー":[
+        {g:1,  hr:"1/250",ev:-2618,rate:88.6,time:29,jikyu:-5460, s:86778},
+        {g:50, hr:"1/243",ev:-2411,rate:89.3,time:28,jikyu:-5121, s:71277},
+        {g:100,hr:"1/262",ev:-2900,rate:87.8,time:30,jikyu:-5844, s:51564},
+        {g:150,hr:"1/241",ev:-2232,rate:90.1,time:28,jikyu:-4743, s:45054},
+        {g:200,hr:"1/228",ev:-1828,rate:91.6,time:27,jikyu:-4035, s:37394},
+        {g:250,hr:"1/237",ev:-2156,rate:90.3,time:28,jikyu:-4641, s:27517},
+        {g:300,hr:"1/238",ev:-2136,rate:90.5,time:28,jikyu:-4581, s:21442},
+        {g:350,hr:"1/219",ev:-1520,rate:92.9,time:27,jikyu:-3430, s:18232},
+        {g:400,hr:"1/204",ev:-1052,rate:94.8,time:25,jikyu:-2484, s:14929},
+        {g:450,hr:"1/185",ev:-547, rate:97.1,time:24,jikyu:-1371, s:12226},
+        {g:500,hr:"1/160",ev:151,  rate:100.9,time:22,jikyu:414,  s:10178},
+        {g:550,hr:"1/135",ev:933,  rate:105.8,time:20,jikyu:2797, s:8132},
+        {g:600,hr:"1/111",ev:1683, rate:111.5,time:18,jikyu:5532, s:5957},
+        {g:650,hr:"1/88", ev:2049, rate:115.9,time:16,jikyu:7634, s:3865},
+      ],
+      "ボーナス間天井期待値_下位AT後_2スルー":[
+        {g:1,  hr:"1/253",ev:-1730,rate:92.8,time:30,jikyu:-3456, s:49529},
+        {g:50, hr:"1/247",ev:-1475,rate:93.8,time:30,jikyu:-2983, s:40629},
+        {g:100,hr:"1/266",ev:-1945,rate:92.2,time:31,jikyu:-3739, s:29581},
+        {g:150,hr:"1/245",ev:-1312,rate:94.5,time:30,jikyu:-2659, s:25917},
+        {g:200,hr:"1/231",ev:-906, rate:96.0,time:29,jikyu:-1902, s:21574},
+        {g:250,hr:"1/239",ev:-987, rate:95.8,time:29,jikyu:-2017, s:16060},
+        {g:300,hr:"1/241",ev:-1076,rate:95.4,time:29,jikyu:-2194, s:12517},
+        {g:350,hr:"1/221",ev:-433, rate:98.1,time:28,jikyu:-931,  s:10728},
+        {g:400,hr:"1/205",ev:-34,  rate:99.8,time:27,jikyu:-76,   s:8804},
+        {g:450,hr:"1/187",ev:584,  rate:102.9,time:25,jikyu:1385, s:7234},
+        {g:500,hr:"1/162",ev:1459, rate:107.8,time:24,jikyu:3723, s:6030},
+        {g:550,hr:"1/136",ev:2310, rate:113.3,time:22,jikyu:6405, s:4849},
+        {g:600,hr:"1/113",ev:2764, rate:117.7,time:20,jikyu:8483, s:3588},
+        {g:650,hr:"1/90", ev:3574, rate:125.0,time:18,jikyu:11980,s:2342},
+      ],
+      "ボーナス間天井期待値_下位AT後_3スルー":[
+        {g:1,  hr:"1/255",ev:5420, rate:118.2,time:37,jikyu:8725, s:25159},
+        {g:50, hr:"1/248",ev:5620, rate:119.1,time:37,jikyu:9163, s:20698},
+        {g:100,hr:"1/264",ev:5149, rate:116.9,time:38,jikyu:8122, s:15260},
+        {g:150,hr:"1/244",ev:5819, rate:119.9,time:37,jikyu:9549, s:13310},
+        {g:200,hr:"1/231",ev:6109, rate:121.5,time:35,jikyu:10334,s:11053},
+        {g:250,hr:"1/236",ev:6132, rate:121.3,time:36,jikyu:10215,s:8337},
+        {g:300,hr:"1/237",ev:5750, rate:120.2,time:36,jikyu:9673, s:6493},
+        {g:350,hr:"1/217",ev:6241, rate:122.9,time:34,jikyu:11006,s:5548},
+        {g:400,hr:"1/202",ev:6740, rate:125.6,time:33,jikyu:12301,s:4534},
+        {g:450,hr:"1/183",ev:7220, rate:128.8,time:31,jikyu:13827,s:3713},
+        {g:500,hr:"1/159",ev:7645, rate:132.8,time:29,jikyu:15734,s:3059},
+        {g:550,hr:"1/134",ev:8389, rate:138.5,time:27,jikyu:18498,s:2435},
+        {g:600,hr:"1/111",ev:9125, rate:144.6,time:26,jikyu:21415,s:1759},
+        {g:650,hr:"1/89", ev:9339, rate:149.8,time:23,jikyu:23927,s:1131},
+      ],
+      "ボーナス間天井期待値_上位AT後_0スルー":[
+        {g:1,  hr:"1/254",ev:-2250,rate:90.4,time:29,jikyu:-4609, s:9707},
+        {g:50, hr:"1/249",ev:-2703,rate:88.1,time:28,jikyu:-5692, s:7880},
+        {g:100,hr:"1/260",ev:-3095,rate:86.8,time:29,jikyu:-6349, s:5957},
+        {g:150,hr:"1/246",ev:-2538,rate:88.8,time:28,jikyu:-5385, s:5076},
+        {g:200,hr:"1/229",ev:-1939,rate:91.1,time:27,jikyu:-4291, s:4300},
+        {g:250,hr:"1/236",ev:-2305,rate:89.5,time:28,jikyu:-5026, s:3206},
+        {g:300,hr:"1/240",ev:-2426,rate:89.1,time:28,jikyu:-5227, s:2461},
+        {g:350,hr:"1/221",ev:-1936,rate:90.8,time:26,jikyu:-4412, s:2097},
+        {g:400,hr:"1/206",ev:-1308,rate:93.6,time:25,jikyu:-3087, s:1716},
+        {g:450,hr:"1/187",ev:-838, rate:95.6,time:24,jikyu:-2112, s:1419},
+        {g:500,hr:"1/161",ev:161,  rate:100.9,time:22,jikyu:437,  s:1196},
+        {g:550,hr:"1/137",ev:919,  rate:105.7,time:20,jikyu:2716, s:947},
+        {g:600,hr:"1/111",ev:1274, rate:108.9,time:18,jikyu:4288, s:717},
+        {g:650,hr:"1/88", ev:2479, rate:118.7,time:17,jikyu:8977, s:467},
+      ],
+      "ボーナス間天井期待値_上位AT後_1スルー":[
+        {g:1,  hr:"1/247",ev:-1922,rate:91.7,time:29,jikyu:-3964, s:4747},
+        {g:50, hr:"1/239",ev:-1778,rate:92.2,time:28,jikyu:-3762, s:3907},
+        {g:100,hr:"1/258",ev:-2324,rate:90.3,time:30,jikyu:-4663, s:2801},
+        {g:150,hr:"1/238",ev:-1706,rate:92.5,time:28,jikyu:-3606, s:2433},
+        {g:200,hr:"1/225",ev:-1576,rate:92.7,time:27,jikyu:-3497, s:2010},
+        {g:250,hr:"1/231",ev:-1728,rate:92.2,time:28,jikyu:-3756, s:1490},
+        {g:300,hr:"1/235",ev:-1932,rate:91.3,time:28,jikyu:-4170, s:1141},
+        {g:350,hr:"1/219",ev:-1388,rate:93.5,time:27,jikyu:-3118, s:954},
+        {g:400,hr:"1/204",ev:-786, rate:96.2,time:26,jikyu:-1835, s:781},
+        {g:450,hr:"1/184",ev:-321, rate:98.3,time:24,jikyu:-801,  s:644},
+        {g:500,hr:"1/162",ev:355,  rate:102.0,time:22,jikyu:952,  s:527},
+        {g:550,hr:"1/136",ev:724,  rate:104.5,time:20,jikyu:2182, s:425},
+        {g:600,hr:"1/113",ev:1200, rate:108.4,time:18,jikyu:4021, s:307},
+        {g:650,hr:"1/88", ev:1601, rate:112.9,time:16,jikyu:6180, s:207},
+      ],
+      "ボーナス間天井期待値_上位AT後_2スルー":[
+        {g:1,  hr:"1/246",ev:6154, rate:120.7,time:37,jikyu:9948, s:2397},
+        {g:50, hr:"1/240",ev:6379, rate:121.7,time:37,jikyu:10421,s:1954},
+        {g:100,hr:"1/260",ev:5751, rate:118.8,time:38,jikyu:9031, s:1402},
+        {g:150,hr:"1/236",ev:6660, rate:122.7,time:37,jikyu:10902,s:1236},
+        {g:200,hr:"1/221",ev:7311, rate:125.6,time:36,jikyu:12290,s:1029},
+        {g:250,hr:"1/235",ev:7017, rate:123.8,time:37,jikyu:11444,s:733},
+        {g:300,hr:"1/239",ev:7043, rate:123.7,time:37,jikyu:11371,s:563},
+        {g:350,hr:"1/222",ev:7641, rate:126.6,time:36,jikyu:12790,s:475},
+        {g:400,hr:"1/203",ev:8254, rate:130.1,time:34,jikyu:14426,s:399},
+        {g:450,hr:"1/181",ev:9161, rate:134.9,time:33,jikyu:16728,s:332},
+        {g:500,hr:"1/158",ev:10335,rate:141.0,time:32,jikyu:19658,s:271},
+        {g:550,hr:"1/137",ev:11662,rate:147.6,time:31,jikyu:22872,s:209},
+        {g:600,hr:"1/115",ev:12516,rate:153.7,time:29,jikyu:25761,s:152},
+        {g:650,hr:"1/88", ev:13089,rate:161.1,time:27,jikyu:29341,s:104},
+      ],
+      "ボーナス間天井期待値_設定変更後_0スルー":[
+        {g:0,  hr:"1/212",ev:-1002,rate:95.2,time:26,jikyu:-2296, s:25793},
+        {g:50, hr:"1/191",ev:-483, rate:97.5,time:24,jikyu:-1185, s:21780},
+        {g:100,hr:"1/178",ev:-153, rate:99.2,time:23,jikyu:-392,  s:16795},
+        {g:150,hr:"1/145",ev:762,  rate:104.6,time:21,jikyu:2193, s:14663},
+        {g:200,hr:"1/120",ev:1517, rate:110.0,time:19,jikyu:4807, s:11204},
+        {g:250,hr:"1/115",ev:1830, rate:112.3,time:19,jikyu:5884, s:6374},
+        {g:300,hr:"1/106",ev:2224, rate:115.3,time:18,jikyu:7365, s:3713},
+        {g:350,hr:"1/81", ev:2791, rate:121.7,time:16,jikyu:10420,s:2327},
+        {g:400,hr:"1/63", ev:3857, rate:132.0,time:15,jikyu:15354,s:899},
+      ],
+      "ボーナス間天井期待値_設定変更後_1スルー":[
+        {g:1,  hr:"1/249",ev:-1085,rate:95.5,time:30,jikyu:-2160, s:15227},
+        {g:50, hr:"1/241",ev:-823, rate:96.5,time:30,jikyu:-1668, s:12522},
+        {g:100,hr:"1/259",ev:-1242,rate:95.0,time:31,jikyu:-2395, s:9070},
+        {g:150,hr:"1/239",ev:-599, rate:97.5,time:30,jikyu:-1210, s:7859},
+        {g:200,hr:"1/226",ev:-451, rate:98.0,time:28,jikyu:-952,  s:6521},
+        {g:250,hr:"1/234",ev:-669, rate:97.1,time:29,jikyu:-1382, s:4811},
+        {g:300,hr:"1/236",ev:-665, rate:97.2,time:29,jikyu:-1360, s:3715},
+        {g:350,hr:"1/217",ev:-89,  rate:99.6,time:28,jikyu:-192,  s:3157},
+        {g:400,hr:"1/201",ev:39,   rate:100.2,time:26,jikyu:89,   s:2583},
+        {g:450,hr:"1/185",ev:726,  rate:103.6,time:25,jikyu:1728, s:2077},
+        {g:500,hr:"1/159",ev:1284, rate:107.0,time:23,jikyu:3343, s:1732},
+        {g:550,hr:"1/135",ev:2487, rate:114.3,time:22,jikyu:6886, s:1371},
+        {g:600,hr:"1/112",ev:3086, rate:119.4,time:20,jikyu:9302, s:993},
+        {g:650,hr:"1/90", ev:3506, rate:124.5,time:18,jikyu:11747,s:640},
+        {g:700,hr:"1/66", ev:3735, rate:130.3,time:15,jikyu:14555,s:343},
+      ],
+      "ボーナス間天井期待値_設定変更後_2スルー":[
+        {g:1,  hr:"1/247",ev:6291, rate:121.0,time:37,jikyu:10099,s:7837},
+        {g:50, hr:"1/240",ev:6537, rate:122.2,time:37,jikyu:10637,s:6431},
+        {g:100,hr:"1/259",ev:5837, rate:119.1,time:38,jikyu:9149, s:4607},
+        {g:150,hr:"1/239",ev:6383, rate:121.8,time:37,jikyu:10447,s:4012},
+        {g:200,hr:"1/224",ev:6634, rate:123.5,time:35,jikyu:11301,s:3348},
+        {g:250,hr:"1/232",ev:6389, rate:122.2,time:36,jikyu:10673,s:2452},
+        {g:300,hr:"1/232",ev:6102, rate:121.4,time:36,jikyu:10277,s:1912},
+        {g:350,hr:"1/215",ev:6481, rate:123.7,time:34,jikyu:11358,s:1601},
+        {g:400,hr:"1/201",ev:6713, rate:125.5,time:33,jikyu:12248,s:1301},
+        {g:450,hr:"1/184",ev:6791, rate:127.2,time:31,jikyu:13057,s:1050},
+        {g:500,hr:"1/159",ev:7199, rate:131.2,time:29,jikyu:14956,s:876},
+        {g:550,hr:"1/134",ev:8150, rate:137.4,time:27,jikyu:17956,s:692},
+        {g:600,hr:"1/111",ev:9197, rate:144.5,time:26,jikyu:21337,s:502},
+        {g:650,hr:"1/89", ev:9455, rate:150.1,time:24,jikyu:24062,s:319},
+        {g:700,hr:"1/65", ev:9719, rate:157.1,time:21,jikyu:27389,s:167},
+      ],
+      "AT当選まで期待値_下位AT後_0スルー":[
+        {g:1,  hr:"1/451",ev:-1248,rate:97.2,time:55,jikyu:-1363, s:174021},
+        {g:50, hr:"1/500",ev:-2592,rate:94.5,time:59,jikyu:-2620, s:124266},
+        {g:100,hr:"1/521",ev:-3231,rate:93.4,time:61,jikyu:-3186, s:89024},
+        {g:150,hr:"1/500",ev:-2620,rate:94.5,time:59,jikyu:-2652, s:77544},
+        {g:200,hr:"1/486",ev:-2135,rate:95.4,time:58,jikyu:-2199, s:64607},
+        {g:250,hr:"1/495",ev:-2263,rate:95.2,time:59,jikyu:-2308, s:47682},
+        {g:300,hr:"1/496",ev:-2247,rate:95.2,time:59,jikyu:-2290, s:37019},
+        {g:350,hr:"1/476",ev:-1592,rate:96.5,time:57,jikyu:-1664, s:31560},
+        {g:400,hr:"1/460",ev:-998, rate:97.8,time:56,jikyu:-1065, s:25862},
+        {g:450,hr:"1/439",ev:-319, rate:99.3,time:55,jikyu:-351,  s:21200},
+        {g:500,hr:"1/416",ev:382,  rate:100.9,time:53,jikyu:434,  s:17562},
+        {g:550,hr:"1/392",ev:1218, rate:103.0,time:51,jikyu:1427, s:13969},
+        {g:600,hr:"1/366",ev:2022, rate:105.1,time:49,jikyu:2460, s:10340},
+        {g:650,hr:"1/339",ev:3066, rate:108.1,time:48,jikyu:3864, s:6615},
+      ],
+      "AT当選まで期待値_下位AT後_1スルー":[
+        {g:1,  hr:"1/457",ev:-1137,rate:97.5,time:56,jikyu:-1219, s:89988},
+        {g:50, hr:"1/450",ev:-891, rate:98.0,time:55,jikyu:-963,  s:73750},
+        {g:100,hr:"1/467",ev:-1313,rate:97.1,time:57,jikyu:-1387, s:53196},
+        {g:150,hr:"1/446",ev:-624, rate:98.6,time:55,jikyu:-676,  s:46441},
+        {g:200,hr:"1/433",ev:-236, rate:99.5,time:54,jikyu:-261,  s:38544},
+        {g:250,hr:"1/444",ev:-510, rate:98.8,time:55,jikyu:-556,  s:28341},
+        {g:300,hr:"1/445",ev:-520, rate:98.8,time:55,jikyu:-566,  s:22068},
+        {g:350,hr:"1/427",ev:17,   rate:100.0,time:54,jikyu:19,   s:18755},
+        {g:400,hr:"1/412",ev:517,  rate:101.2,time:53,jikyu:590,  s:15357},
+        {g:450,hr:"1/393",ev:1087, rate:102.7,time:51,jikyu:1274, s:12573},
+        {g:500,hr:"1/370",ev:1795, rate:104.5,time:49,jikyu:2179, s:10448},
+        {g:550,hr:"1/345",ev:2668, rate:107.0,time:48,jikyu:3357, s:8334},
+        {g:600,hr:"1/324",ev:3498, rate:109.4,time:46,jikyu:4533, s:6115},
+        {g:650,hr:"1/308",ev:4005, rate:111.1,time:45,jikyu:5319, s:3967},
+      ],
+      "AT当選まで期待値_下位AT後_2スルー":[
+        {g:1,  hr:"1/372",ev:1588, rate:104.1,time:48,jikyu:1970, s:52942},
+        {g:50, hr:"1/366",ev:1875, rate:104.9,time:48,jikyu:2344, s:43305},
+        {g:100,hr:"1/384",ev:1399, rate:103.5,time:49,jikyu:1696, s:31414},
+        {g:150,hr:"1/363",ev:2020, rate:105.3,time:48,jikyu:2529, s:27473},
+        {g:200,hr:"1/350",ev:2467, rate:106.6,time:47,jikyu:3155, s:22815},
+        {g:250,hr:"1/358",ev:2436, rate:106.4,time:48,jikyu:3062, s:16934},
+        {g:300,hr:"1/359",ev:2321, rate:106.1,time:48,jikyu:2919, s:13179},
+        {g:350,hr:"1/338",ev:3067, rate:108.3,time:46,jikyu:3981, s:11288},
+        {g:400,hr:"1/323",ev:3481, rate:109.7,time:45,jikyu:4641, s:9263},
+        {g:450,hr:"1/302",ev:4215, rate:112.1,time:44,jikyu:5809, s:7583},
+        {g:500,hr:"1/276",ev:5063, rate:115.2,time:42,jikyu:7306, s:6301},
+        {g:550,hr:"1/252",ev:5917, rate:118.5,time:40,jikyu:8893, s:5065},
+        {g:600,hr:"1/229",ev:6681, rate:121.9,time:38,jikyu:10495,s:3750},
+        {g:650,hr:"1/207",ev:7584, rate:125.8,time:37,jikyu:12364,s:2428},
+      ],
+      "AT当選まで期待値_上位AT後_0スルー":[
+        {g:1,  hr:"1/430",ev:-858, rate:98.0,time:52,jikyu:-983,  s:9707},
+        {g:50, hr:"1/448",ev:-1143,rate:97.4,time:55,jikyu:-1256, s:7880},
+        {g:100,hr:"1/458",ev:-1505,rate:96.6,time:55,jikyu:-1634, s:5957},
+        {g:150,hr:"1/443",ev:-883, rate:98.0,time:54,jikyu:-975,  s:5076},
+        {g:200,hr:"1/429",ev:-95,  rate:99.8,time:54,jikyu:-107,  s:4300},
+        {g:250,hr:"1/438",ev:-536, rate:98.8,time:54,jikyu:-594,  s:3206},
+        {g:300,hr:"1/441",ev:-727, rate:98.3,time:54,jikyu:-806,  s:2461},
+        {g:350,hr:"1/425",ev:-390, rate:99.1,time:53,jikyu:-444,  s:2097},
+        {g:400,hr:"1/408",ev:476,  rate:101.2,time:52,jikyu:553,  s:1716},
+        {g:450,hr:"1/389",ev:775,  rate:101.9,time:50,jikyu:932,  s:1419},
+        {g:500,hr:"1/362",ev:1487, rate:103.9,time:48,jikyu:1865, s:1196},
+        {g:550,hr:"1/339",ev:2164, rate:105.9,time:46,jikyu:2823, s:947},
+        {g:600,hr:"1/325",ev:2057, rate:105.8,time:44,jikyu:2781, s:717},
+        {g:650,hr:"1/291",ev:3659, rate:110.7,time:43,jikyu:5153, s:467},
+      ],
+      "AT当選まで期待値_上位AT後_1スルー":[
+        {g:1,  hr:"1/361",ev:1851, rate:104.9,time:47,jikyu:2348, s:4955},
+        {g:50, hr:"1/353",ev:2001, rate:105.4,time:47,jikyu:2571, s:4068},
+        {g:100,hr:"1/371",ev:1570, rate:104.1,time:48,jikyu:1951, s:2908},
+        {g:150,hr:"1/351",ev:2183, rate:105.8,time:47,jikyu:2806, s:2530},
+        {g:200,hr:"1/339",ev:2530, rate:106.9,time:46,jikyu:3316, s:2091},
+        {g:250,hr:"1/344",ev:2250, rate:106.1,time:46,jikyu:2928, s:1547},
+        {g:300,hr:"1/348",ev:2364, rate:106.3,time:47,jikyu:3043, s:1186},
+        {g:350,hr:"1/333",ev:2922, rate:108.0,time:46,jikyu:3848, s:994},
+        {g:400,hr:"1/313",ev:3507, rate:109.9,time:44,jikyu:4774, s:816},
+        {g:450,hr:"1/292",ev:4145, rate:112.2,time:42,jikyu:5853, s:673},
+        {g:500,hr:"1/269",ev:4889, rate:114.9,time:41,jikyu:7171, s:552},
+        {g:550,hr:"1/246",ev:5454, rate:117.4,time:39,jikyu:8372, s:444},
+        {g:600,hr:"1/235",ev:4608, rate:115.5,time:37,jikyu:7463, s:319},
+        {g:650,hr:"1/215",ev:4412, rate:115.9,time:35,jikyu:7627, s:216},
+      ],
+      "AT当選まで期待値_設定変更後_0スルー":[
+        {g:0,  hr:"1/410",ev:1056, rate:102.5,time:54,jikyu:1184, s:25793},
+        {g:50, hr:"1/388",ev:1626, rate:103.9,time:52,jikyu:1880, s:21780},
+        {g:100,hr:"1/378",ev:1965, rate:104.8,time:51,jikyu:2303, s:16795},
+        {g:150,hr:"1/348",ev:2987, rate:107.6,time:49,jikyu:3655, s:14663},
+        {g:200,hr:"1/324",ev:3660, rate:109.7,time:47,jikyu:4654, s:11204},
+        {g:250,hr:"1/318",ev:3639, rate:109.8,time:47,jikyu:4695, s:6374},
+        {g:300,hr:"1/309",ev:3995, rate:110.9,time:46,jikyu:5232, s:3713},
+        {g:350,hr:"1/287",ev:4580, rate:113.0,time:44,jikyu:6228, s:2327},
+        {g:400,hr:"1/268",ev:5884, rate:117.0,time:43,jikyu:8149, s:899},
+      ],
+      "AT当選まで期待値_設定変更後_1スルー":[
+        {g:1,  hr:"1/362",ev:2610, rate:106.7,time:48,jikyu:3239, s:15229},
+        {g:50, hr:"1/355",ev:2851, rate:107.4,time:48,jikyu:3571, s:12523},
+        {g:100,hr:"1/372",ev:2505, rate:106.3,time:49,jikyu:3041, s:9071},
+        {g:150,hr:"1/353",ev:3277, rate:108.5,time:48,jikyu:4073, s:7860},
+        {g:200,hr:"1/341",ev:3388, rate:109.0,time:47,jikyu:4321, s:6522},
+        {g:250,hr:"1/347",ev:3424, rate:109.0,time:48,jikyu:4304, s:4812},
+        {g:300,hr:"1/349",ev:3440, rate:108.9,time:48,jikyu:4296, s:3715},
+        {g:350,hr:"1/330",ev:3944, rate:110.6,time:47,jikyu:5085, s:3157},
+        {g:400,hr:"1/316",ev:4185, rate:111.5,time:45,jikyu:5536, s:2583},
+        {g:450,hr:"1/300",ev:5038, rate:114.2,time:44,jikyu:6800, s:2077},
+        {g:500,hr:"1/273",ev:5735, rate:117.0,time:42,jikyu:8138, s:1732},
+        {g:550,hr:"1/251",ev:7169, rate:121.6,time:41,jikyu:10384,s:1371},
+        {g:600,hr:"1/227",ev:7770, rate:124.7,time:39,jikyu:11832,s:993},
+        {g:650,hr:"1/208",ev:7630, rate:125.6,time:37,jikyu:12289,s:640},
+      ],
+    },
+  },
+  {id:"hihoiden",   name:"スマスロ 秘宝伝",                        kana:"すますろひほうでん",                   maker:"パオン・ディーピー",type:"AT", isSmaSlo:true,  tenjo:499, junzo:5.5, kaiwaari6:114.7, tags:["スマスロ","2025年新台","リセ狙い強"],   conditionAxes:STD_AXES,evTable:[{g:200,ev:1500},{g:300,ev:6000},{g:400,ev:15000},{g:480,ev:28000}]},
+  {id:"okidoki",    name:"スマスロ 沖ドキ！DUOアンコール",         kana:"すますろおきどきでゅおあんこーる",      maker:"メーシー",        type:"ボーナス",isSmaSlo:true,tenjo:499, junzo:3.0, kaiwaari6:110.0, tags:["スマスロ","2025年新台","ボーナス機","リセ狙い"],conditionAxes:STD_AXES,evTable:[{g:200,ev:2000},{g:300,ev:7000},{g:400,ev:16000},{g:480,ev:28000}]},
+  {id:"bakemono",   name:"スマスロ 化物語",                        kana:"すますろばけものがたり",               maker:"サミー",          type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:112.1, tags:["スマスロ","2025年新台","人気IP"],        conditionAxes:STD_AXES,evTable:[]},
+  {id:"burning",    name:"バーニングエクスプレス",                  kana:"ばーにんぐえくすぷれす",               maker:"北電子",          type:"ノーマル",isSmaSlo:false,tenjo:null,junzo:null,kaiwaari6:110.2, tags:["2025年新台","ノーマル"],               conditionAxes:STD_AXES,evTable:[]},
+  {id:"neoplanet",  name:"スマスロネオプラネット",                  kana:"すますろねおぷらねっと",               maker:"セブンリーグ",    type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:114.2, tags:["スマスロ","2025年新台"],                conditionAxes:STD_AXES,evTable:[]},
+  {id:"idol4",      name:"L絶対衝激Ⅳ アイドル",                   kana:"えるぜったいしょうげきふぉーあいどる",  maker:"エレコ",          type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:112.5, tags:["スマスロ","2025年新台"],                conditionAxes:STD_AXES,evTable:[]},
+  {id:"railgun2",   name:"スマスロ とある科学の超電磁砲2",          kana:"すますろとあるかがくのちょうでんじほうつー",maker:"藤商事",       type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:112.9, tags:["スマスロ","2025年新台","人気IP"],        conditionAxes:STD_AXES,evTable:[]},
+  {id:"valvrave2",  name:"Lパチスロ 革命機ヴァルヴレイヴ2",         kana:"えるぱちすろかくめいきヴぁるヴれいヴつー",maker:"SANKYO",        type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:114.9, tags:["スマスロ","2025年新台","人気"],          conditionAxes:STD_AXES,evTable:[]},
+  {id:"onimusha3",  name:"スマスロ 新鬼武者3",                      kana:"すますろしんおにむしゃさん",           maker:"レオスター",      type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:113.0, tags:["スマスロ","2025年新台","人気IP"],        conditionAxes:STD_AXES,evTable:[]},
+  {id:"zeniga5",    name:"L主役は銭形5",                            kana:"えるしゅやくはぜにがたごー",           maker:"オリンピア",      type:"AT",  isSmaSlo:true,  tenjo:null,junzo:null,kaiwaari6:112.1, tags:["スマスロ","2025年新台","人気"],          conditionAxes:STD_AXES,evTable:[]},
+];
+
+// ─── helpers ────────────────────────────────────────────────────────────
+const TAG_COLORS={
+  "人気No.1":"#e53935","人気":"#f4511e","スマスロ":"#5e35b1","高純増":"#00897b",
+  "超高純増":"#00acc1","新台":"#e91e63","2026年新台":"#d81b60","2025年新台":"#8e24aa",
+  "2024年新台":"#1e88e5","旧台":"#757575","ノーマル":"#78909c","AT":"#039be5",
+  "設定狙い":"#8d6e63","リセ狙い強":"#f06292","人気IP":"#ff7043","荒波":"#b71c1c",
+  "周期天井":"#6a1b9a","先駆け":"#616161","レバーレス":"#00b894","狙い目多彩":"#1565c0",
+  "2025年大ヒット":"#c62828","差枚狙い":"#00838f","ジャグラー":"#7b1fa2",
+  "2026年4月":"#ad1457","追加":"#f59e0b",
+};
+function getEffectiveAxes(m,custom){
+  const ov=custom?.conditionAxes;
+  if(!ov?.length) return m.conditionAxes;
+  // 後方互換: 古いデータは分類なし（最初の軸が分類でなければ分類を先頭に追加）
+  if(ov[0]?.label==="分類") return ov;
+  return [m.conditionAxes[0],...ov];
+}
+function getMachineInfo(m,custom){
+  const ov=custom?.machineOverrides||{};
+  return {
+    ...m,
+    name:     ov.name     !==undefined ? ov.name     : m.name,
+    maker:    ov.maker    !==undefined ? ov.maker    : m.maker,
+    type:     ov.type     !==undefined ? ov.type     : m.type,
+    tenjo:    ov.tenjo    !==undefined ? ov.tenjo    : m.tenjo,
+    junzo:    ov.junzo    !==undefined ? ov.junzo    : m.junzo,
+    isSmaSlo: ov.isSmaSlo !==undefined ? ov.isSmaSlo : m.isSmaSlo,
+    tags:     ov.tags     !==undefined ? ov.tags     : m.tags,
+    kaiwaari6:ov.kaiwaari6!==undefined ? ov.kaiwaari6: m.kaiwaari6,
+  };
+}
+function lookupRows(m,condVals,custom,fullCondVals){
+  // 分類を含むフルキーで検索
+  if(fullCondVals&&fullCondVals.length>condVals.length){
+    const fullKey=fullCondVals.join("_");
+    // カスタムデータから
+    if(custom?.datasets?.[fullKey]?.length){
+      const rows=custom.datasets[fullKey];
+      return{rows,isFull:rows[0]?.hr!==undefined&&rows[0]?.rate!=null};
+    }
+    // 機種ビルトインデータから（分類_状態 フラットキー対応）
+    if(m.datasets?.[fullKey]?.length){
+      const rows=m.datasets[fullKey];
+      return{rows,isFull:rows[0]?.hr!==undefined&&rows[0]?.rate!=null};
+    }
+  }
+  // 従来キーで検索
+  const key=condVals.join("_");
+  if(custom?.datasets?.[key]?.length){
+    const rows=custom.datasets[key];
+    return{rows,isFull:rows[0]?.hr!==undefined&&rows[0]?.rate!=null};
+  }
+  if(m.datasets){
+    let cur=m.datasets;
+    for(const v of condVals){if(!cur||Array.isArray(cur))break;cur=cur[v];}
+    if(Array.isArray(cur)&&cur.length){
+      return {rows:cur,isFull:cur[0].hr!==undefined&&cur[0].rate!==null};
+    }
+  }
+  if(m.evTable?.length) return {rows:m.evTable.map(r=>({g:r.g,hr:"—",ev:r.ev,rate:null,time:null,jikyu:null,s:null})),isFull:false};
+  return null;
+}
+function getStrategies(m,custom){ return custom?.strategies||m.defaultStrategies||[]; }
+
+// ─── styles ─────────────────────────────────────────────────────────────
+const LABEL={background:"#4a4a4a",color:"#fff",fontWeight:"bold",fontSize:13,padding:"10px 12px",display:"flex",alignItems:"center",justifyContent:"center",minWidth:86,whiteSpace:"nowrap"};
+const LCELL={background:"#e0e0e0",color:"#333",fontWeight:"bold",fontSize:12,padding:"10px 12px",display:"flex",alignItems:"center",justifyContent:"center",minWidth:86,whiteSpace:"nowrap"};
+const CONT={background:"#fff",padding:"8px 10px",flex:1,display:"flex",alignItems:"center"};
+const SEL={width:"100%",padding:"8px 6px",border:"1px solid #bbb",borderRadius:3,fontSize:14,background:"#fff",color:"#222",outline:"none"};
+const INP={flex:1,padding:"8px 10px",border:"1px solid #bbb",borderRadius:3,fontSize:13,color:"#222",outline:"none",background:"#fff"};
+const OUTER={border:"2px solid #999",background:"#fff"};
+
+function Tag({t}){const c=TAG_COLORS[t]||"#9e9e9e";return (React.createElement("span",{style:{fontSize:10,padding:"2px 7px",borderRadius:20,background:`${c}18`,color:c,border:`1px solid ${c}44`,fontWeight:700}},t));}
+
+// ─── 狙い目パネル ──────────────────────────────────────────────────────
+const RATING_COLOR=["#9e9e9e","#ffa726","#ffa726","#f4511e","#f4511e","#d32f2f"];
+function Stars({n,size=12}){
+  return (React.createElement("span",{style:{fontSize:size,letterSpacing:1}},[1,2,3,4,5].map(i=>React.createElement("span",{key:i,style:{color:i<=n?"#ffa726":"#ddd"}},"★"))));
+}
+
+function StrategyPanel({strategies,onEdit}){
+  const [openId,setOpenId]=useState(null);
+  const yameDoki=strategies.find(s=>s.id==="yameDoki");
+  const items=strategies.filter(s=>s.id!=="yameDoki");
+  const ratingLabel=["","★★★★★","★★★★","★★★","★★","★"];
+
+  function StratCard({s}){
+    const isOpen=openId===s.id;
+    const isYame=s.id==="yameDoki";
+    const headerBg=isYame?"#37474f":`#${["","607d35","4a6741","5d6b43","5d6b43","5d6b43"][Math.max(0,s.rating)]||"607d35"}`;
+    return(
+      React.createElement("div",{style:{border:"1px solid #ccc",borderRadius:6,overflow:"hidden",marginBottom:8}},React.createElement("div",{onClick:()=>setOpenId(isOpen?null:s.id),style:{background:isOpen?headerBg:"#fafafa",cursor:"pointer",padding:"10px 14px",display:"flex",alignItems:"center",justifyContent:"space-between",transition:"background .15s"}},React.createElement("div",{style:{display:"flex",alignItems:"center",gap:10}},s.rating>0&&React.createElement(Stars,{n:s.rating}),s.rating===0&&React.createElement("span",{style:{fontSize:11,color:"#aaa",letterSpacing:2}},"———"),React.createElement("span",{style:{fontSize:14,fontWeight:700,color:isOpen?"#fff":"#333"}},s.title)),React.createElement("div",{style:{display:"flex",alignItems:"center",gap:8}},onEdit&&React.createElement("button",{onClick:e=>{e.stopPropagation();onEdit(s.id);},style:{fontSize:11,padding:"3px 8px",border:"1px solid",borderColor:isOpen?"rgba(255,255,255,.4)":"#ccc",borderRadius:4,background:"transparent",color:isOpen?"#fff":"#666",cursor:"pointer"}},"✏️ 編集"),React.createElement("span",{style:{fontSize:12,color:isOpen?"#fff":"#999"}},isOpen?"▲":"▼"))),isOpen&&(
+          React.createElement("div",{style:{padding:"14px 14px",background:"#fff"}},s.desc&&React.createElement("div",{style:{fontSize:13,color:"#444",lineHeight:1.8,marginBottom:s.targets?.length||s.yameDoki?12:0,whiteSpace:"pre-wrap"}},s.desc),s.targets?.length>0&&(
+              React.createElement("div",{style:{marginBottom:s.yameDoki?12:0,overflowX:"auto"}},React.createElement("table",{style:{width:"100%",borderCollapse:"collapse",fontSize:12}},React.createElement("thead",null,React.createElement("tr",{style:{background:"#f0f0f0"}},React.createElement("th",{style:{padding:"6px 10px",textAlign:"left",borderBottom:"1px solid #ccc",color:"#555",fontSize:11,fontWeight:700}},"状態・条件"),React.createElement("th",{style:{padding:"6px 10px",textAlign:"right",borderBottom:"1px solid #ccc",color:"#555",fontSize:11,fontWeight:700}},"狙い目"))),React.createElement("tbody",null,s.targets.map((t,i)=>(
+                      React.createElement("tr",{key:i,style:{background:i%2===0?"#fff":"#f8f8f8"}},React.createElement("td",{style:{padding:"6px 10px",color:"#444",borderBottom:"1px solid #eee"}},t.label),React.createElement("td",{style:{padding:"6px 10px",textAlign:"right",color:"#0055cc",fontWeight:"bold",borderBottom:"1px solid #eee",fontFamily:"monospace"}},t.value))
+                    )))))
+            ),s.yameDoki&&(
+              React.createElement("div",{style:{background:"#fff3cd",border:"1px solid #ffe082",borderRadius:6,padding:"8px 12px",fontSize:12,color:"#7c5c00"}},React.createElement("span",{style:{fontWeight:700,marginRight:6}},"🛑 やめどき:"),s.yameDoki)
+            ))
+        ))
+    );
+  }
+
+  return(
+    React.createElement("div",{style:{...OUTER,overflow:"hidden",marginBottom:14}},React.createElement("div",{style:{background:"#37474f",color:"#fff",padding:"10px 14px",fontWeight:"bold",fontSize:13,display:"flex",justifyContent:"space-between",alignItems:"center"}},React.createElement("span",null,"📋 狙い目・立ち回り"),onEdit&&React.createElement("button",{onClick:()=>onEdit("__add__"),style:{fontSize:11,padding:"3px 10px",border:"1px solid rgba(255,255,255,.4)",borderRadius:4,background:"transparent",color:"#fff",cursor:"pointer"}},"＋ 追加")),React.createElement("div",{style:{padding:"10px 10px 6px"}},items.map(s=>React.createElement(StratCard,{key:s.id,s:s})),yameDoki&&React.createElement(StratCard,{s:yameDoki}),strategies.length===0&&React.createElement("div",{style:{textAlign:"center",padding:20,color:"#aaa",fontSize:13}},"狙い目情報がありません。「編集」から追加できます。")))
+  );
+}
+
+// ─── 狙い目エディター ───────────────────────────────────────────────────
+function StrategyEditor({defaultStrategies,customStrategies,onSave}){
+  const [items,setItems]=useState(()=>JSON.parse(JSON.stringify(customStrategies||defaultStrategies||[])));
+  const [editIdx,setEditIdx]=useState(null);
+  const [saved,setSaved]=useState(false);
+
+  function upd(i,k,v){setItems(a=>a.map((x,j)=>j===i?{...x,[k]:v}:x));}
+  function updTarget(i,j,k,v){setItems(a=>a.map((x,idx)=>idx===i?{...x,targets:x.targets.map((t,ti)=>ti===j?{...t,[k]:v}:t)}:x));}
+  function addTarget(i){setItems(a=>a.map((x,idx)=>idx===i?{...x,targets:[...x.targets,{label:"",value:""}]}:x));}
+  function removeTarget(i,j){setItems(a=>a.map((x,idx)=>idx===i?{...x,targets:x.targets.filter((_,ti)=>ti!==j)}:x));}
+  function remove(i){setItems(a=>a.filter((_,j)=>j!==i));if(editIdx===i)setEditIdx(null);}
+  function addNew(){const n={id:`custom_${Date.now()}`,title:"新しい狙い目",rating:3,desc:"",targets:[],yameDoki:""};setItems(a=>[...a,n]);setEditIdx(items.length);}
+  function moveUp(i){if(i===0)return;setItems(a=>{const b=[...a];[b[i-1],b[i]]=[b[i],b[i-1]];return b;});}
+  function moveDown(i){if(i===items.length-1)return;setItems(a=>{const b=[...a];[b[i],b[i+1]]=[b[i+1],b[i]];return b;});}
+  function reset(){setItems(JSON.parse(JSON.stringify(defaultStrategies||[])));setEditIdx(null);}
+  function save(){onSave(items);setSaved(true);setTimeout(()=>setSaved(false),2000);}
+
+  const ed=editIdx!==null?items[editIdx]:null;
+  const ratingOpts=[0,1,2,3,4,5];
+
+  return(
+    React.createElement("div",null,React.createElement("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}},React.createElement("div",{style:{fontSize:12,color:"#555",fontWeight:700}},"狙い目・立ち回りの編集"),React.createElement("button",{onClick:reset,style:{fontSize:11,color:"#888",background:"none",border:"none",cursor:"pointer",textDecoration:"underline"}},"デフォルトに戻す")),React.createElement("div",{style:{marginBottom:12}},items.map((s,i)=>(
+          React.createElement("div",{key:s.id,style:{border:`1px solid ${editIdx===i?"#5e35b1":"#e0e0e0"}`,borderRadius:6,marginBottom:6,overflow:"hidden"}},React.createElement("div",{style:{padding:"8px 10px",display:"flex",alignItems:"center",gap:8,background:editIdx===i?"#ede7f6":"#fafafa"}},React.createElement("div",{style:{display:"flex",gap:2}},React.createElement("button",{onClick:()=>moveUp(i),style:{padding:"2px 5px",fontSize:11,border:"1px solid #ddd",borderRadius:3,background:"#fff",cursor:"pointer",color:"#888"}},"↑"),React.createElement("button",{onClick:()=>moveDown(i),style:{padding:"2px 5px",fontSize:11,border:"1px solid #ddd",borderRadius:3,background:"#fff",cursor:"pointer",color:"#888"}},"↓")),s.rating>0&&React.createElement(Stars,{n:s.rating,size:11}),React.createElement("span",{style:{flex:1,fontSize:13,fontWeight:700,color:"#333"}},s.title),React.createElement("button",{onClick:()=>setEditIdx(editIdx===i?null:i),style:{fontSize:11,padding:"3px 8px",border:"1px solid #5e35b1",borderRadius:4,background:editIdx===i?"#5e35b1":"transparent",color:editIdx===i?"#fff":"#5e35b1",cursor:"pointer"}},editIdx===i?"▲ 閉じる":"✏️ 編集"),React.createElement("button",{onClick:()=>remove(i),style:{fontSize:11,padding:"3px 6px",border:"1px solid #f44336",borderRadius:4,background:"transparent",color:"#f44336",cursor:"pointer"}},"🗑️")),editIdx===i&&ed&&(
+              React.createElement("div",{style:{padding:"12px 12px",background:"#fff",borderTop:"1px solid #ede7f6"}},React.createElement("div",{style:{marginBottom:10}},React.createElement("div",{style:{fontSize:11,color:"#555",fontWeight:700,marginBottom:4}},"タイトル"),React.createElement("input",{value:ed.title,onChange:e=>upd(i,"title",e.target.value),style:{...INP,width:"100%",boxSizing:"border-box"}})),React.createElement("div",{style:{marginBottom:10}},React.createElement("div",{style:{fontSize:11,color:"#555",fontWeight:700,marginBottom:4}},"オススメ度"),React.createElement("div",{style:{display:"flex",gap:6,alignItems:"center"}},ratingOpts.map(r=>(
+                      React.createElement("button",{key:r,onClick:()=>upd(i,"rating",r),style:{padding:"4px 8px",border:"1px solid",borderColor:ed.rating===r?"#5e35b1":"#ddd",borderRadius:4,background:ed.rating===r?"#5e35b1":"#fff",color:ed.rating===r?"#fff":"#888",cursor:"pointer",fontSize:11,fontWeight:700}},r===0?"—":`${"★".repeat(r)}${"☆".repeat(5-r)}`)
+                    )))),React.createElement("div",{style:{marginBottom:10}},React.createElement("div",{style:{fontSize:11,color:"#555",fontWeight:700,marginBottom:4}},"説明・解説"),React.createElement("textarea",{value:ed.desc,onChange:e=>upd(i,"desc",e.target.value),rows:5,style:{...INP,width:"100%",boxSizing:"border-box",resize:"vertical",lineHeight:1.7}})),React.createElement("div",{style:{marginBottom:10}},React.createElement("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4}},React.createElement("div",{style:{fontSize:11,color:"#555",fontWeight:700}},"狙い目テーブル"),React.createElement("button",{onClick:()=>addTarget(i),style:{fontSize:11,padding:"2px 8px",border:"1px solid #5e35b1",borderRadius:4,background:"transparent",color:"#5e35b1",cursor:"pointer"}},"＋ 行追加")),ed.targets.map((t,j)=>(
+                    React.createElement("div",{key:j,style:{display:"flex",gap:6,marginBottom:5}},React.createElement("input",{value:t.label,onChange:e=>updTarget(i,j,"label",e.target.value),placeholder:"状態・条件",style:{...INP,flex:"0 0 48%",padding:"6px 8px",fontSize:12}}),React.createElement("input",{value:t.value,onChange:e=>updTarget(i,j,"value",e.target.value),placeholder:"狙い目（例: 700G〜）",style:{...INP,padding:"6px 8px",fontSize:12}}),React.createElement("button",{onClick:()=>removeTarget(i,j),style:{flexShrink:0,background:"#fee2e2",border:"1px solid #fca5a5",borderRadius:4,color:"#dc2626",cursor:"pointer",padding:"4px 8px",fontSize:12}},"✕"))
+                  )),ed.targets.length===0&&React.createElement("div",{style:{fontSize:11,color:"#bbb",textAlign:"center",padding:"8px 0"}},"行なし（＋ 行追加ボタンで追加）")),React.createElement("div",null,React.createElement("div",{style:{fontSize:11,color:"#555",fontWeight:700,marginBottom:4}},"やめどき"),React.createElement("textarea",{value:ed.yameDoki,onChange:e=>upd(i,"yameDoki",e.target.value),rows:2,placeholder:"やめどき条件を入力…",style:{...INP,width:"100%",boxSizing:"border-box",resize:"vertical",lineHeight:1.6}})))
+            ))
+        )),React.createElement("button",{onClick:addNew,style:{width:"100%",padding:"8px 0",border:"1px dashed #bbb",borderRadius:6,background:"#fafafa",color:"#666",cursor:"pointer",fontSize:12,marginBottom:10}},"＋ 新しい狙い目を追加")),React.createElement("button",{onClick:save,style:{width:"100%",padding:"11px 0",border:"none",borderRadius:8,background:saved?"#16a34a":"linear-gradient(90deg,#5e35b1,#7c3aed)",color:"#fff",cursor:"pointer",fontSize:14,fontWeight:700}},saved?"✅ 保存しました":"💾 保存する"))
+  );
+}
+
+// ─── 条件パネル ────────────────────────────────────────────────────────
+function ConditionPanel({axes,selected,onSelect}){
+  return(
+    React.createElement("div",{style:{...OUTER,marginBottom:10}},axes.map((ax,i)=>(
+        React.createElement("div",{key:ax.label+i,style:{display:"flex",borderBottom:"1px solid #bbb"}},React.createElement("div",{style:LABEL},ax.label),React.createElement("div",{style:CONT},React.createElement("select",{style:SEL,value:selected[i]||ax.options[0],onChange:e=>onSelect(i,e.target.value)},ax.options.map(o=>React.createElement("option",{key:o,value:o},o)))))
+      )))
+  );
+}
+
+// ─── テーブル群 ─────────────────────────────────────────────────────────
+function FullEVTable({rows,label,note}){
+  return(
+    React.createElement("div",{style:{...OUTER,overflow:"hidden",marginBottom:14}},React.createElement("div",{style:{background:"#607d35",color:"#fff",padding:"10px 12px",fontWeight:"bold",fontSize:13,textAlign:"center",lineHeight:1.6}},label),note&&React.createElement("div",{style:{background:"#fff8e1",borderBottom:"1px solid #ffe082",padding:"5px 10px",fontSize:11,color:"#795548",textAlign:"center"}},note),React.createElement("div",{style:{overflowX:"auto"}},React.createElement("table",{style:{width:"100%",borderCollapse:"collapse",fontSize:12}},React.createElement("thead",null,React.createElement("tr",{style:{background:"#eee"}},["開始G","AT初当り","期待値","出玉率","消化時間","時給","サンプル数"].map(h=>(
+              React.createElement("th",{key:h,style:{padding:"7px 5px",borderBottom:"2px solid #bbb",textAlign:"center",fontSize:11,color:"#444",whiteSpace:"nowrap"}},h)
+            )))),React.createElement("tbody",null,rows.map((r,i)=>{
+              const hi=r.ev>=9000,md=r.ev>=7000,neg=r.ev<0;
+              return(
+                React.createElement("tr",{key:r.g,style:{background:hi?"#fff9e6":md?"#f0fff8":neg?"#fff5f5":i%2===0?"#fff":"#f8f8f8"}},React.createElement("td",{style:{padding:"5px 6px",textAlign:"center",color:"#222",borderBottom:"1px solid #eee",fontFamily:"monospace",fontWeight:700}},r.g,"-",r.g%256===0&&r.g>0&&React.createElement("span",{style:{fontSize:8,color:"#7c4dff",marginLeft:2}},"◆")),React.createElement("td",{style:{padding:"5px 6px",textAlign:"center",color:"#555",borderBottom:"1px solid #eee"}},r.hr),React.createElement("td",{style:{padding:"5px 6px",textAlign:"right",color:r.ev<0?"#c62828":"#0055cc",fontWeight:"bold",borderBottom:"1px solid #eee"}},r.ev<0?"":"",r.ev.toLocaleString(),"円"),React.createElement("td",{style:{padding:"5px 6px",textAlign:"right",color:r.rate!=null&&r.rate<100?"#c62828":"#0055cc",borderBottom:"1px solid #eee"}},r.rate?.toFixed(1),"%"),React.createElement("td",{style:{padding:"5px 6px",textAlign:"center",color:"#555",borderBottom:"1px solid #eee"}},r.time,"分"),React.createElement("td",{style:{padding:"5px 6px",textAlign:"right",color:r.jikyu!=null&&r.jikyu<0?"#c62828":"#0055cc",fontWeight:"bold",borderBottom:"1px solid #eee"}},r.jikyu?.toLocaleString(),"円"),React.createElement("td",{style:{padding:"5px 6px",textAlign:"right",color:"#aaa",fontSize:11,borderBottom:"1px solid #eee"}},r.s?.toLocaleString()))
+              );
+            })))),React.createElement("div",{style:{display:"flex",gap:10,padding:"6px 10px",background:"#f5f5f5",borderTop:"1px solid #ddd",flexWrap:"wrap"}},[{bg:"#fff9e6",l:"期待値9,000円+"},{bg:"#f0fff8",l:"期待値7,000円+"},{bg:"#fff5f5",l:"マイナス期待値"}].map(x=>(
+          React.createElement("div",{key:x.l,style:{display:"flex",alignItems:"center",gap:4,fontSize:10,color:"#666"}},React.createElement("div",{style:{width:11,height:11,background:x.bg,border:"1px solid #ccc",borderRadius:2}}),React.createElement("span",null,x.l))
+        ))))
+  );
+}
+function SimpleEVTable({rows,label}){
+  const maxEV=Math.max(0,...rows.map(r=>r.ev));
+  return(
+    React.createElement("div",{style:{...OUTER,overflow:"hidden",marginBottom:14}},React.createElement("div",{style:{background:"#607d35",color:"#fff",padding:"10px 12px",fontWeight:"bold",fontSize:13,textAlign:"center"}},label),React.createElement("div",{style:{padding:"5px 10px",background:"#f9f9f9",borderBottom:"1px solid #ddd",fontSize:11,color:"#888"}},"※ 参考期待値（等価・基準値）"),React.createElement("table",{style:{width:"100%",borderCollapse:"collapse",fontSize:13}},React.createElement("thead",null,React.createElement("tr",{style:{background:"#eee"}},React.createElement("th",{style:{padding:"8px 12px",textAlign:"center",fontSize:11,color:"#444",borderBottom:"2px solid #bbb",fontWeight:700}},"開始G"),React.createElement("th",{style:{padding:"8px 12px",textAlign:"right",fontSize:11,color:"#444",borderBottom:"2px solid #bbb",fontWeight:700}},"期待値"),React.createElement("th",{style:{padding:"8px 12px",borderBottom:"2px solid #bbb",width:120}}))),React.createElement("tbody",null,rows.map((r,i)=>{
+            const pos=r.ev>=0,pct=maxEV?Math.max(0,Math.min(100,r.ev/maxEV*100)):0;
+            return(
+              React.createElement("tr",{key:r.g,style:{background:i%2===0?"#fff":"#f8f8f8"}},React.createElement("td",{style:{padding:"7px 12px",textAlign:"center",color:"#333",borderBottom:"1px solid #eee",fontFamily:"monospace",fontWeight:700}},r.g,"G〜"),React.createElement("td",{style:{padding:"7px 12px",textAlign:"right",color:pos?"#0055cc":"#c62828",fontWeight:"bold",fontFamily:"monospace",borderBottom:"1px solid #eee"}},r.ev>=0?"+":"",r.ev.toLocaleString(),"円"),React.createElement("td",{style:{padding:"7px 12px",borderBottom:"1px solid #eee"}},React.createElement("div",{style:{height:8,background:"#eee",borderRadius:4,overflow:"hidden"}},React.createElement("div",{style:{height:"100%",width:`${pct}%`,background:pos?"#0077cc":"#c62828",borderRadius:4}}))))
+            );
+          }))))
+  );
+}
+
+// ─── EVテーブルエディター ────────────────────────────────────────────────
+function EVTableEditor({m,custom,axes,onSave}){
+  function getCombos(axes){
+    if(!axes.length) return [[]];
+    const [first,...rest]=axes;
+    return first.options.flatMap(opt=>getCombos(rest).map(c=>[opt,...c]));
+  }
+  const combos=getCombos(axes); // 全軸（分類含む）でコンボ生成
+  const [comboIdx,setComboIdx]=useState(0);
+  const [mode,setMode]=useState("row");
+  const [pasteText,setPasteText]=useState("");
+  const [flash,setFlash]=useState(false);
+
+  const [rowsMap,setRowsMap]=useState(()=>{
+    const map={};
+    combos.forEach(combo=>{
+      const key=combo.join("_");
+      const cr=custom?.datasets?.[key];
+      if(cr?.length){map[key]=cr;return;}
+      // 分類なしの従来キーも試みる（後方互換）
+      const partialCombo=combo.slice(1);
+      const cr2=custom?.datasets?.[partialCombo.join("_")];
+      if(cr2?.length){map[key]=cr2;return;}
+      // マシンデータを読み込み
+      const res=lookupRows(m,partialCombo,null,combo);
+      map[key]=(res?.rows||[]).map(r=>({g:r.g,hr:r.hr||"—",ev:r.ev,rate:r.rate??null,time:r.time??null,jikyu:r.jikyu??null,s:r.s??null}));
+    });
+    return map;
+  });
+
+  const condKey=combos[comboIdx]?.join("_")||"";
+  const rows=rowsMap[condKey]||[];
+  function setRows(fn){setRowsMap(m=>({...m,[condKey]:typeof fn==="function"?fn(m[condKey]||[]):fn}));}
+
+  function parsePaste(){
+    const parsed=pasteText.trim().split('\n').filter(l=>l.trim()).map(line=>{
+      const p=line.split(/[\t,]/).map(s=>s.trim());
+      if(p.length<2)return null;
+      const full=p.length>=7;
+      return{g:parseInt(p[0])||0,hr:full?p[1]:"—",ev:parseInt(full?p[2]:p[1])||0,
+             rate:full?parseFloat(p[3])||null:null,time:full?parseInt(p[4])||null:null,
+             jikyu:full?parseInt(p[5])||null:null,s:full?parseInt(p[6])||null:null};
+    }).filter(Boolean).sort((a,b)=>a.g-b.g);
+    setRows(parsed);setMode("row");setPasteText("");
+  }
+
+  function saveAll(){
+    const datasets={...(custom?.datasets||{})};
+    Object.entries(rowsMap).forEach(([key,rows])=>{
+      if(rows.length>0)datasets[key]=rows; else delete datasets[key];
+    });
+    onSave({...custom,datasets});
+    setFlash(true);setTimeout(()=>setFlash(false),2000);
+  }
+
+  function resetCond(){
+    const res=lookupRows(m,combos[comboIdx],null);
+    setRows((res?.rows||[]).map(r=>({g:r.g,hr:r.hr||"—",ev:r.ev,rate:r.rate??null,time:r.time??null,jikyu:r.jikyu??null,s:r.s??null})));
+  }
+
+  function addRow(){
+    const last=rows.length?rows[rows.length-1]:null;
+    setRows(r=>[...r,{g:last?last.g+32:0,hr:"—",ev:0,rate:null,time:null,jikyu:null,s:null}]);
+  }
+
+  return(
+    React.createElement("div",null,React.createElement("div",{style:{fontSize:11,color:"#888",marginBottom:10,lineHeight:1.7}},"条件ごとに期待値テーブルを編集できます。カスタムデータが設定された条件は優先表示されます（元データには影響しません）。"),React.createElement("div",{style:{marginBottom:12}},React.createElement("div",{style:{fontSize:12,color:"#555",fontWeight:700,marginBottom:5}},"条件を選択"),React.createElement("div",{style:{display:"flex",flexWrap:"wrap",gap:5}},combos.map((combo,i)=>{
+            const key=combo.join("_");
+            const act=i===comboIdx;
+            const has=!!(custom?.datasets?.[key]?.length);
+            return(
+              React.createElement("button",{key:key,onClick:()=>setComboIdx(i),style:{
+                padding:"5px 10px",fontSize:11,borderRadius:4,cursor:"pointer",
+                border:`1px solid ${act?"#5e35b1":"#ddd"}`,
+                background:act?"#5e35b1":has?"#e8f5e9":"#fff",
+                color:act?"#fff":has?"#2e7d32":"#666",fontWeight:act?700:400,
+              }},combo.join(" × ")||"デフォルト",has?" ✓":"")
+            );
+          }))),React.createElement("div",{style:{display:"flex",gap:6,marginBottom:10}},[["row","✏️ 行編集"],["paste","📋 貼り付け"]].map(([id,lbl])=>(
+          React.createElement("button",{key:id,onClick:()=>setMode(id),style:{flex:1,padding:"6px 0",fontSize:12,borderRadius:4,cursor:"pointer",border:`1px solid ${mode===id?"#5e35b1":"#ddd"}`,background:mode===id?"#ede7f6":"#fff",color:mode===id?"#5e35b1":"#888"}},lbl)
+        ))),mode==="paste"&&(
+        React.createElement("div",null,React.createElement("div",{style:{background:"#f0f4ff",borderRadius:6,padding:"8px 10px",marginBottom:8,fontSize:11,color:"#334",lineHeight:1.8}},React.createElement("b",null,"シンプル:"),"G数,期待値　→",React.createElement("code",{style:{background:"#fff",padding:"1px 4px",borderRadius:3}},"400,5000"),React.createElement("br",null),React.createElement("b",null,"フル形式:"),"G数,AT初当り,期待値,出玉率,消化時間,時給,サンプル数",React.createElement("br",null),React.createElement("code",{style:{background:"#fff",padding:"1px 4px",borderRadius:3}},"400,1/211,5000,122.5,27,11000,5000")),React.createElement("textarea",{value:pasteText,onChange:e=>setPasteText(e.target.value),rows:8,placeholder:"400,5000\n500,12000\n600,25000\n700,40000",style:{...INP,width:"100%",boxSizing:"border-box",fontFamily:"monospace",fontSize:12,resize:"vertical",lineHeight:1.5}}),React.createElement("button",{onClick:parsePaste,disabled:!pasteText.trim(),style:{width:"100%",marginTop:6,padding:"9px 0",border:"none",borderRadius:6,background:pasteText.trim()?"#5e35b1":"#ccc",color:"#fff",cursor:pasteText.trim()?"pointer":"default",fontSize:13,fontWeight:700}},"データを取り込む →"))
+      ),mode==="row"&&(
+        React.createElement("div",null,React.createElement("div",{style:{border:"1px solid #ddd",borderRadius:6,overflow:"hidden",marginBottom:6}},React.createElement("div",{style:{display:"grid",gridTemplateColumns:"55px 1fr 76px 34px",background:"#eee",padding:"6px 8px",gap:4}},["G数","期待値(円)","出玉率(%)",""].map((h,i)=>(
+                React.createElement("span",{key:i,style:{fontSize:10,color:"#666",fontWeight:700}},h)
+              ))),rows.length===0&&(
+              React.createElement("div",{style:{padding:"14px 8px",textAlign:"center",fontSize:12,color:"#bbb"}},"データなし — 行追加か貼り付けで入力")
+            ),rows.map((row,i)=>(
+              React.createElement("div",{key:i,style:{display:"grid",gridTemplateColumns:"55px 1fr 76px 34px",gap:4,padding:"4px 8px",borderTop:"1px solid #f0f0f0",alignItems:"center"}},React.createElement("input",{type:"number",value:row.g,onChange:e=>setRows(r=>r.map((x,j)=>j===i?{...x,g:+e.target.value}:x)),style:{...INP,padding:"4px 5px",fontSize:12}}),React.createElement("input",{type:"number",value:row.ev,onChange:e=>setRows(r=>r.map((x,j)=>j===i?{...x,ev:+e.target.value}:x)),style:{...INP,padding:"4px 5px",fontSize:12}}),React.createElement("input",{type:"number",value:row.rate??"",placeholder:"任意",onChange:e=>setRows(r=>r.map((x,j)=>j===i?{...x,rate:e.target.value?+e.target.value:null}:x)),style:{...INP,padding:"4px 5px",fontSize:12}}),React.createElement("button",{onClick:()=>setRows(r=>r.filter((_,j)=>j!==i)),style:{background:"#fee2e2",border:"1px solid #fca5a5",borderRadius:4,color:"#dc2626",cursor:"pointer",padding:"3px 0",fontSize:12,textAlign:"center"}},"✕"))
+            ))),React.createElement("button",{onClick:addRow,style:{width:"100%",padding:"6px 0",border:"1px dashed #bbb",borderRadius:4,background:"#fafafa",color:"#666",cursor:"pointer",fontSize:12,marginBottom:6}},"＋ 行を追加"),rows.length>0&&(
+            React.createElement("div",{style:{background:"#e8f5e9",borderRadius:4,padding:"5px 10px",marginBottom:6,fontSize:11,color:"#2e7d32"}},"✅",rows.length,"行 / 最大EV:",Math.max(...rows.map(r=>r.ev)).toLocaleString(),"円")
+          ))
+      ),React.createElement("div",{style:{display:"flex",gap:8,marginTop:6}},React.createElement("button",{onClick:resetCond,style:{flex:1,padding:"9px 0",border:"1px solid #ddd",borderRadius:6,background:"#fff",color:"#888",cursor:"pointer",fontSize:12}},"この条件をリセット"),React.createElement("button",{onClick:saveAll,style:{flex:2,padding:"9px 0",border:"none",borderRadius:6,background:flash?"#16a34a":"linear-gradient(90deg,#5e35b1,#7c3aed)",color:"#fff",cursor:"pointer",fontSize:13,fontWeight:700}},flash?"✅ 保存しました":"💾 すべて保存")))
+  );
+}
+
+// ─── 機種設定エディター ────────────────────────────────────────────────
+function MachineSettingsEditor({m,custom,onSave}){
+  const info=getMachineInfo(m,custom);
+  const [name,    setName]    =useState(info.name);
+  const [maker,   setMaker]   =useState(info.maker);
+  const [type,    setType]    =useState(info.type);
+  const [tenjo,   setTenjo]   =useState(info.tenjo!=null?String(info.tenjo):"");
+  const [junzo,   setJunzo]   =useState(info.junzo!=null?String(info.junzo):"");
+  const [smaslo,  setSmaslo]  =useState(info.isSmaSlo);
+  const [tags,    setTags]    =useState(info.tags.join(","));
+  const [k6,      setK6]      =useState(info.kaiwaari6!=null?String(info.kaiwaari6):"");
+  const [flash,   setFlash]   =useState(false);
+
+  function save(){
+    const ov={};
+    if(name!==m.name)                   ov.name=name;
+    if(maker!==m.maker)                 ov.maker=maker;
+    if(type!==m.type)                   ov.type=type;
+    const tj=tenjo===""?null:+tenjo;    if(tj!==m.tenjo)    ov.tenjo=tj;
+    const jz=junzo===""?null:+junzo;    if(jz!==m.junzo)    ov.junzo=jz;
+    if(smaslo!==m.isSmaSlo)             ov.isSmaSlo=smaslo;
+    const tArr=tags.split(",").map(t=>t.trim()).filter(Boolean);
+    if(JSON.stringify(tArr)!==JSON.stringify(m.tags)) ov.tags=tArr;
+    const kv=k6===""?null:+k6;         if(kv!==m.kaiwaari6) ov.kaiwaari6=kv;
+    onSave({...custom,machineOverrides:Object.keys(ov).length?ov:undefined});
+    setFlash(true);setTimeout(()=>setFlash(false),2000);
+  }
+  function reset(){
+    setName(m.name);setMaker(m.maker);setType(m.type);
+    setTenjo(m.tenjo!=null?String(m.tenjo):"");setJunzo(m.junzo!=null?String(m.junzo):"");
+    setSmaslo(m.isSmaSlo);setTags(m.tags.join(","));setK6(m.kaiwaari6!=null?String(m.kaiwaari6):"");
+  }
+  const LBL={fontSize:12,color:"#555",fontWeight:700,marginBottom:4,display:"block"};
+  const II={...INP,width:"100%",boxSizing:"border-box",padding:"8px"};
+  return(
+    React.createElement("div",null,custom?.machineOverrides&&Object.keys(custom.machineOverrides).length>0&&(
+        React.createElement("div",{style:{background:"#fff3cd",border:"1px solid #ffe082",borderRadius:6,padding:"7px 10px",marginBottom:10,fontSize:11,color:"#795548"}},"⚠️ 一部の設定がカスタム値で上書きされています。",React.createElement("button",{onClick:reset,style:{background:"none",border:"none",color:"#5e35b1",cursor:"pointer",fontSize:11,textDecoration:"underline",marginLeft:6}},"すべてリセット"))
+      ),React.createElement("div",{style:{marginBottom:12}},React.createElement("label",{style:LBL},"機種名"),React.createElement("input",{value:name,onChange:e=>setName(e.target.value),style:II})),React.createElement("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}},React.createElement("div",null,React.createElement("label",{style:LBL},"メーカー"),React.createElement("input",{value:maker,onChange:e=>setMaker(e.target.value),style:II})),React.createElement("div",null,React.createElement("label",{style:LBL},"タイプ"),React.createElement("select",{value:type,onChange:e=>setType(e.target.value),style:{...SEL,padding:"8px 6px"}},["AT","AT(スマスロ)","ART","ボーナス","ノーマル","その他"].map(t=>React.createElement("option",{key:t},t))))),React.createElement("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:12}},React.createElement("div",null,React.createElement("label",{style:LBL},"天井G数"),React.createElement("input",{type:"number",value:tenjo,onChange:e=>setTenjo(e.target.value),placeholder:"例: 700",style:II})),React.createElement("div",null,React.createElement("label",{style:LBL},"純増(枚/G)"),React.createElement("input",{type:"number",value:junzo,onChange:e=>setJunzo(e.target.value),placeholder:"例: 8.0",style:II})),React.createElement("div",null,React.createElement("label",{style:LBL},"機械割(設6)%"),React.createElement("input",{type:"number",value:k6,onChange:e=>setK6(e.target.value),placeholder:"例: 112.0",style:II}))),React.createElement("div",{style:{marginBottom:12}},React.createElement("label",{style:LBL},"タグ（カンマ区切り）"),React.createElement("input",{value:tags,onChange:e=>setTags(e.target.value),placeholder:"スマスロ,人気,高純増",style:II}),React.createElement("div",{style:{fontSize:10,color:"#aaa",marginTop:3}},"例: スマスロ,人気,高純増,2026年新台,周期天井")),React.createElement("div",{style:{marginBottom:16}},React.createElement("label",{style:LBL},"スマスロ"),React.createElement("div",{style:{display:"flex",gap:8}},[true,false].map(v=>(
+            React.createElement("button",{key:String(v),onClick:()=>setSmaslo(v),style:{
+              flex:1,padding:"8px 0",border:`1px solid ${smaslo===v?"#5e35b1":"#ddd"}`,
+              borderRadius:4,background:smaslo===v?"#5e35b1":"#fff",
+              color:smaslo===v?"#fff":"#666",cursor:"pointer",fontSize:13,fontWeight:smaslo===v?700:400,
+            }},v?"✓ スマスロ機種":"✗ 通常機種")
+          )))),React.createElement("div",{style:{display:"flex",gap:8}},React.createElement("button",{onClick:reset,style:{flex:1,padding:"10px 0",border:"1px solid #ddd",borderRadius:6,background:"#fff",color:"#888",cursor:"pointer",fontSize:12}},"デフォルトに戻す"),React.createElement("button",{onClick:save,style:{flex:2,padding:"10px 0",border:"none",borderRadius:6,background:flash?"#16a34a":"linear-gradient(90deg,#5e35b1,#7c3aed)",color:"#fff",cursor:"pointer",fontSize:13,fontWeight:700}},flash?"✅ 保存しました":"💾 保存")))
+  );
+}
+
+// ─── 条件軸エディター ──────────────────────────────────────────────────
+function AxesEditor({machineAxes,customAxes,onSave}){
+  // 全軸（分類含む）を編集可能に
+  const initAxes = customAxes?.length
+    ? (customAxes[0]?.label==="分類" ? customAxes : machineAxes) // 後方互換
+    : machineAxes;
+  const [rows,setRows]=useState(initAxes.map(ax=>({label:ax.label,opts:ax.options.join(",")})));
+  const [saved,setSaved]=useState(false);
+
+  const HINT = {
+    "分類": "例: AT間天井期待値,CZ間天井期待値,ボーナス間天井期待値",
+    "状態": "例: 設定変更後,据え置き,通常",
+    "シャッター": "例: シャッター有り,シャッター不問,シャッター無し",
+  };
+
+  function save(){
+    const axes=rows.filter(r=>r.label.trim()).map(r=>({label:r.label.trim(),options:r.opts.split(",").map(s=>s.trim()).filter(Boolean)}));
+    if(!axes.length) return;
+    onSave(axes); setSaved(true); setTimeout(()=>setSaved(false),1500);
+  }
+  function reset(){ setRows(machineAxes.map(ax=>({label:ax.label,opts:ax.options.join(",")}))); }
+  function upd(i,k,v){ setRows(r=>r.map((x,j)=>j===i?{...x,[k]:v}:x)); }
+
+  return(
+    React.createElement("div",null,React.createElement("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}},React.createElement("div",{style:{fontSize:12,color:"#555",fontWeight:700}},"条件軸の設定（分類も編集可）"),React.createElement("button",{onClick:reset,style:{fontSize:11,color:"#888",background:"none",border:"none",cursor:"pointer",textDecoration:"underline"}},"デフォルトに戻す")),React.createElement("div",{style:{background:"#f0f4ff",borderRadius:6,padding:"7px 10px",marginBottom:10,fontSize:11,color:"#334"}},"💡",React.createElement("b",null,"分類"),"の選択肢に「CZ間天井期待値」「ボーナス間天井期待値」なども追加できます"),rows.map((r,i)=>(
+        React.createElement("div",{key:i,style:{marginBottom:8,padding:"8px 10px",background:"#f9f9f9",borderRadius:6,border:"1px solid #e0e0e0"}},React.createElement("div",{style:{display:"flex",gap:6,marginBottom:5,alignItems:"center"}},React.createElement("div",{style:{fontSize:10,color:"#888",fontWeight:700,minWidth:40}},"軸名"),React.createElement("input",{value:r.label,onChange:e=>upd(i,"label",e.target.value),placeholder:"条件名（例: 分類）",style:{...INP,flex:1,padding:"5px 8px",fontSize:12,fontWeight:700}}),React.createElement("button",{onClick:()=>setRows(r=>r.filter((_,j)=>j!==i)),style:{flexShrink:0,background:"#fee2e2",border:"1px solid #fca5a5",borderRadius:4,color:"#dc2626",cursor:"pointer",padding:"4px 8px",fontSize:12}},"✕")),React.createElement("div",{style:{display:"flex",gap:6,alignItems:"center"}},React.createElement("div",{style:{fontSize:10,color:"#888",fontWeight:700,minWidth:40}},"選択肢"),React.createElement("input",{value:r.opts,onChange:e=>upd(i,"opts",e.target.value),placeholder:HINT[r.label]||"選択肢1,選択肢2,…",style:{...INP,flex:1,padding:"5px 8px",fontSize:12}})),React.createElement("div",{style:{fontSize:10,color:"#aaa",marginTop:4,marginLeft:46}},"→",r.opts.split(",").map(s=>s.trim()).filter(Boolean).map(s=>`「${s}」`).join(" / ")))
+      )),React.createElement("div",{style:{display:"flex",gap:8,marginTop:8}},React.createElement("button",{onClick:()=>setRows(r=>[...r,{label:"",opts:""}]),style:{flex:1,padding:"7px 0",border:"1px dashed #bbb",borderRadius:4,background:"#fafafa",color:"#666",cursor:"pointer",fontSize:12}},"＋ 軸を追加"),React.createElement("button",{onClick:save,style:{flex:1,padding:"7px 0",border:"none",borderRadius:4,background:saved?"#16a34a":"#5e35b1",color:"#fff",cursor:"pointer",fontSize:12,fontWeight:700}},saved?"✅ 保存済み":"保存")))
+  );
+}
+
+// ─── 編集モーダル ──────────────────────────────────────────────────────
+function EditModal({m,saved,onSave,onClose,onRemove}){
+  const isCustom=!!m._isCustom;
+  const [confirmDelete,setConfirmDelete]=useState(false);
+  const tabs=[
+    {id:"basic",label:"基本情報"},
+    {id:"machine",label:"機種設定"},
+    {id:"ev",label:"EVデータ"},
+    ...(m.defaultStrategies?[{id:"strategies",label:"狙い目"}]:[]),
+    {id:"axes",label:"条件設定"},
+  ];
+  const [tab,setTab]=useState("basic");
+  const [rating,setRating]=useState(saved?.rating??0);
+  const [sline,setSline]=useState(saved?.sline??"");
+  const [nerai,setNerai]=useState(saved?.nerai??m.nerai??"");
+  const [memo,setMemo]=useState(saved?.memo??"");
+  function saveBasic(){onSave({...saved,rating,sline,nerai,memo});onClose();}
+  return(
+    React.createElement("div",{style:{position:"fixed",inset:0,background:"rgba(0,0,0,.65)",zIndex:2000,display:"flex",alignItems:"center",justifyContent:"center",padding:12},onClick:onClose},React.createElement("div",{style:{background:"#fff",borderRadius:12,padding:20,width:"100%",maxWidth:520,maxHeight:"92vh",overflowY:"auto",boxShadow:"0 8px 40px rgba(0,0,0,.3)"},onClick:e=>e.stopPropagation()},React.createElement("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}},React.createElement("div",null,React.createElement("div",{style:{fontSize:10,color:"#5e35b1",fontWeight:700}},"✏️ 編集"),React.createElement("div",{style:{fontSize:15,fontWeight:700}},m.name)),React.createElement("button",{onClick:onClose,style:{background:"#f5f5f5",border:"1px solid #ddd",borderRadius:6,padding:"4px 10px",cursor:"pointer",fontSize:16,color:"#666"}},"×")),React.createElement("div",{style:{display:"flex",gap:0,marginBottom:16,borderBottom:"2px solid #eee"}},tabs.map(t=>(
+            React.createElement("button",{key:t.id,onClick:()=>setTab(t.id),style:{flex:1,padding:"8px 0",border:"none",borderBottom:tab===t.id?"2px solid #5e35b1":"2px solid transparent",background:"none",cursor:"pointer",fontWeight:tab===t.id?700:400,color:tab===t.id?"#5e35b1":"#888",fontSize:13,marginBottom:-2}},t.label)
+          ))),tab==="basic"&&(
+          React.createElement(React.Fragment,null,React.createElement("div",{style:{marginBottom:12}},React.createElement("div",{style:{fontSize:12,color:"#555",fontWeight:700,marginBottom:5}},"個人評価"),React.createElement("div",{style:{display:"flex",gap:4}},[1,2,3,4,5].map(s=>React.createElement("button",{key:s,onClick:()=>setRating(s===rating?0:s),style:{fontSize:22,background:"none",border:"none",cursor:"pointer",filter:s<=rating?"none":"grayscale(1) opacity(.3)"}},"⭐")))),React.createElement("div",{style:{marginBottom:12}},React.createElement("div",{style:{fontSize:12,color:"#555",fontWeight:700,marginBottom:4}},"狙い目ライン"),React.createElement("input",{value:sline,onChange:e=>setSline(e.target.value),placeholder:"例: 550G〜 (等価)",style:{...INP,width:"100%",boxSizing:"border-box"}})),React.createElement("div",{style:{marginBottom:12}},React.createElement("div",{style:{fontSize:12,color:"#555",fontWeight:700,marginBottom:4}},"立ち回りメモ"),React.createElement("textarea",{value:nerai,onChange:e=>setNerai(e.target.value),rows:4,style:{...INP,width:"100%",boxSizing:"border-box",resize:"vertical",lineHeight:1.6}})),React.createElement("div",{style:{marginBottom:18}},React.createElement("div",{style:{fontSize:12,color:"#555",fontWeight:700,marginBottom:4}},"ホールメモ"),React.createElement("textarea",{value:memo,onChange:e=>setMemo(e.target.value),rows:3,style:{...INP,width:"100%",boxSizing:"border-box",resize:"vertical",lineHeight:1.6}})),React.createElement("div",{style:{display:"flex",gap:10}},React.createElement("button",{onClick:onClose,style:{flex:1,padding:"11px 0",border:"1px solid #ddd",borderRadius:8,background:"#f5f5f5",color:"#666",cursor:"pointer",fontSize:14}},"キャンセル"),React.createElement("button",{onClick:saveBasic,style:{flex:2,padding:"11px 0",border:"none",borderRadius:8,background:"linear-gradient(90deg,#5e35b1,#7c3aed)",color:"#fff",cursor:"pointer",fontSize:14,fontWeight:700}},"💾 保存")),onRemove&&(
+              React.createElement("div",{style:{marginTop:18,paddingTop:14,borderTop:"1px solid #fecaca"}},!confirmDelete ? (
+                  React.createElement("button",{onClick:()=>setConfirmDelete(true),style:{
+                    width:"100%",padding:"10px 0",border:"1px solid",borderRadius:8,cursor:"pointer",fontSize:13,fontWeight:700,
+                    borderColor:isCustom?"#fca5a5":"#fcd34d",
+                    background:isCustom?"#fee2e2":"#fffbeb",
+                    color:isCustom?"#dc2626":"#92400e",
+                  }},isCustom?"🗑️ この機種を削除する":"👁️ この機種を非表示にする")
+                ) : (
+                  React.createElement("div",{style:{background:"#fff5f5",border:"1px solid #fca5a5",borderRadius:8,padding:"12px"}},React.createElement("div",{style:{fontSize:13,color:"#dc2626",fontWeight:700,marginBottom:10,textAlign:"center"}},isCustom?"本当に削除しますか？":"一覧から非表示にしますか？"),React.createElement("div",{style:{fontSize:11,color:"#888",marginBottom:10,textAlign:"center"}},isCustom?"この操作は元に戻せません":"管理モードから再表示できます"),React.createElement("div",{style:{display:"flex",gap:8}},React.createElement("button",{onClick:()=>setConfirmDelete(false),style:{flex:1,padding:"9px 0",border:"1px solid #ddd",borderRadius:6,background:"#fff",color:"#666",cursor:"pointer",fontSize:13}},"キャンセル"),React.createElement("button",{onClick:()=>onRemove(),style:{flex:1,padding:"9px 0",border:"none",borderRadius:6,background:"#dc2626",color:"#fff",cursor:"pointer",fontSize:13,fontWeight:700}},isCustom?"削除する":"非表示にする")))
+                ))
+            ))
+        ),tab==="machine"&&(
+          React.createElement(MachineSettingsEditor,{m:m,custom:saved,onSave:d=>onSave(d)})
+        ),tab==="strategies"&&m.defaultStrategies&&(
+          React.createElement(StrategyEditor,{defaultStrategies:m.defaultStrategies,customStrategies:saved?.strategies,onSave:s=>onSave({...saved,strategies:s})})
+        ),tab==="ev"&&(
+          React.createElement(EVTableEditor,{m:m,custom:saved,axes:getEffectiveAxes(m,saved),onSave:d=>onSave(d)})
+        ),tab==="axes"&&(
+          React.createElement(AxesEditor,{machineAxes:m.conditionAxes,customAxes:saved?.conditionAxes,onSave:axes=>onSave({...saved,conditionAxes:axes})})
+        )))
+  );
+}
+
+// ─── 詳細ビュー ─────────────────────────────────────────────────────────
+function DetailView({m,custom,onSaveCustom,onBack,onHide,onDelete}){
+  const axes=useMemo(()=>getEffectiveAxes(m,custom),[m,custom]);
+  const [sel,setSel]=useState(axes.map(ax=>ax.options[0])); // sel[0]=分類, sel[1+]=他の軸
+  const kashi=50, kouji=50, mochi=0; // 50枚等価固定
+  const [editing,setEditing]=useState(false);
+  const [stratEditId,setStratEditId]=useState(null);
+
+  useEffect(()=>{setSel(getEffectiveAxes(m,custom).map(ax=>ax.options[0]));},[custom?.conditionAxes]);
+
+  function onSelect(i,v){setSel(s=>s.map((x,j)=>j===i?v:x));}
+  const result=useMemo(()=>lookupRows(m,sel.slice(1),custom,sel),[m,sel,custom]);
+  const tableRows=useMemo(()=>{
+    if(!result)return null;
+    const medals=parseInt(mochi)||0,ratio=kashi/kouji,bonus=medals*(1000/kashi-1000/kouji);
+    return result.rows.map(r=>{
+      const ev=Math.round(r.ev*ratio+bonus);
+      const rate=r.rate!=null?+(100+(r.rate-100)*ratio).toFixed(1):null;
+      const jikyu=r.time?Math.round(ev/r.time*60):null;
+      return{...r,ev,rate,jikyu};
+    });
+  },[result,mochi,kashi,kouji]);
+
+  const info=useMemo(()=>getMachineInfo(m,custom),[m,custom]);
+  const isFull=result?.isFull&&tableRows?.[0]?.rate!=null;
+  const strategies=getStrategies(m,custom);
+  const condLabel=`${info.name} ${sel.join(" ")}`;
+  const note=null;
+  const activeNerai=custom?.nerai??m.nerai??"";
+
+  function handleStratEdit(id){
+    if(id==="__add__"){
+      // open modal at strategies tab
+      setEditing(true);
+    } else {
+      setEditing(true);
+    }
+  }
+
+  return(
+    React.createElement("div",{style:{minHeight:"100vh",background:"#f0f0f0",fontFamily:"'Noto Sans JP','Hiragino Sans',sans-serif"}},React.createElement("div",{style:{background:"#4a4a4a",color:"#fff",padding:"11px 14px",display:"flex",alignItems:"center",gap:10,position:"sticky",top:0,zIndex:100}},React.createElement("button",{onClick:onBack,style:{background:"rgba(255,255,255,.15)",border:"1px solid rgba(255,255,255,.3)",borderRadius:6,color:"#fff",padding:"5px 12px",cursor:"pointer",fontSize:13,flexShrink:0}},"← 一覧"),React.createElement("div",{style:{flex:1,minWidth:0}},React.createElement("div",{style:{fontSize:14,fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}},info.name),React.createElement("div",{style:{fontSize:10,color:"rgba(255,255,255,.55)"}},info.maker,"/",info.type,info.tenjo?` / 天井${info.tenjo}G`:"")),React.createElement("button",{onClick:()=>setEditing(true),style:{background:"rgba(255,255,255,.15)",border:"1px solid rgba(255,255,255,.3)",borderRadius:6,color:"#fff",padding:"5px 10px",cursor:"pointer",fontSize:13,flexShrink:0}},"✏️ 編集")),React.createElement("div",{style:{padding:"12px 12px 40px"}},React.createElement("div",{style:{display:"flex",flexWrap:"wrap",gap:5,marginBottom:10}},info.tags.map(t=>React.createElement(Tag,{key:t,t:t})),(custom?.rating||0)>0&&React.createElement("span",{style:{fontSize:13}},"⭐".repeat(custom.rating))),(custom?.sline||activeNerai||custom?.memo)&&(
+          React.createElement("div",{style:{background:"#fff8e1",border:"1px solid #ffe082",borderRadius:8,padding:"10px 12px",marginBottom:10}},custom?.sline&&React.createElement("div",{style:{fontSize:12,color:"#f57f17",fontWeight:700,marginBottom:4}},"📌",custom.sline),activeNerai&&React.createElement("div",{style:{fontSize:12,color:"#795548",lineHeight:1.6}},activeNerai),custom?.memo&&React.createElement("div",{style:{fontSize:11,color:"#43a047",marginTop:6,paddingTop:6,borderTop:"1px solid #ffe082"}},"📝",custom.memo))
+        ),React.createElement(ConditionPanel,{axes:axes,selected:sel,onSelect:onSelect}),React.createElement("div",{style:{display:"flex",alignItems:"center",gap:8,marginBottom:8}},React.createElement("div",{style:{width:4,height:20,background:"#2288ff",borderRadius:2}}),React.createElement("span",{style:{fontSize:17,fontWeight:700,color:"#222"}},"期待値表")),!tableRows?(
+          React.createElement("div",{style:{...OUTER,padding:"26px 16px",textAlign:"center",marginBottom:14}},React.createElement("div",{style:{fontSize:22,marginBottom:6}},"📊"),React.createElement("div",{style:{fontSize:14,fontWeight:700,color:"#555",marginBottom:3}},"データ準備中"),React.createElement("div",{style:{fontSize:12,color:"#999"}},sel.join(" / "),"のデータは現在収集中です"))
+        ):isFull?(
+          React.createElement(FullEVTable,{rows:tableRows,label:condLabel,note:note})
+        ):tableRows.length>0?(
+          React.createElement(SimpleEVTable,{rows:tableRows,label:`${m.name} 天井期待値（参考）`})
+        ):(
+          React.createElement("div",{style:{...OUTER,padding:"20px 16px",textAlign:"center",marginBottom:14}},React.createElement("div",{style:{fontSize:13,color:"#888"}},"ノーマル機（天井なし）— 設定狙いが基本戦略です"))
+        ),(strategies.length>0||m.defaultStrategies)&&(
+          React.createElement(React.Fragment,null,React.createElement("div",{style:{display:"flex",alignItems:"center",gap:8,marginBottom:8}},React.createElement("div",{style:{width:4,height:20,background:"#37474f",borderRadius:2}}),React.createElement("span",{style:{fontSize:17,fontWeight:700,color:"#222"}},"狙い目・立ち回り")),React.createElement(StrategyPanel,{strategies:strategies,onEdit:()=>setEditing(true)}))
+        )),editing&&React.createElement(EditModal,{m:m,saved:custom,onSave:d=>onSaveCustom(m.id,d),onClose:()=>setEditing(false),onRemove:()=>{m._isCustom?onDelete(m.id):onHide(m.id); onBack();}}))
+  );
+}
+
+// ─── 機種追加モーダル ─────────────────────────────────────────────────
+function AddMachineModal({onSave,onClose}){
+  const [name,   setName]  =useState("");
+  const [maker,  setMaker] =useState("");
+  const [type,   setType]  =useState("AT");
+  const [smaslo, setSmaslo]=useState(true);
+  const [tenjo,  setTenjo] =useState("");
+  const [junzo,  setJunzo] =useState("");
+  const [tags,   setTags]  =useState("スマスロ");
+  const [intro,  setIntro] =useState("2026年新台");
+  function save(){
+    if(!name.trim()||!maker.trim()) return;
+    const tagArr=[...tags.split(",").map(t=>t.trim()).filter(Boolean),intro].filter(Boolean);
+    onSave({id:`custom_${Date.now()}`,name:name.trim(),kana:"",maker:maker.trim(),type,isSmaSlo:smaslo,tenjo:tenjo?+tenjo:null,junzo:junzo?+junzo:null,kaiwaari6:null,tags:tagArr,conditionAxes:STD_AXES,evTable:[],_isCustom:true});
+    onClose();
+  }
+  const II={...INP,width:"100%",boxSizing:"border-box",padding:"8px"};
+  const LBL={fontSize:12,color:"#555",fontWeight:700,marginBottom:4,display:"block"};
+  const ok=name.trim()&&maker.trim();
+  return(
+    React.createElement("div",{style:{position:"fixed",inset:0,background:"rgba(0,0,0,.65)",zIndex:2000,display:"flex",alignItems:"center",justifyContent:"center",padding:12},onClick:onClose},React.createElement("div",{style:{background:"#fff",borderRadius:12,padding:22,width:"100%",maxWidth:460,boxShadow:"0 8px 40px rgba(0,0,0,.3)"},onClick:e=>e.stopPropagation()},React.createElement("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}},React.createElement("div",{style:{fontSize:16,fontWeight:700}},"＋ 機種を追加"),React.createElement("button",{onClick:onClose,style:{background:"#f5f5f5",border:"1px solid #ddd",borderRadius:6,padding:"4px 10px",cursor:"pointer",fontSize:16,color:"#666"}},"×")),React.createElement("div",{style:{marginBottom:12}},React.createElement("label",{style:LBL},"機種名 *"),React.createElement("input",{value:name,onChange:e=>setName(e.target.value),placeholder:"例: スマスロ ○○○○",style:II})),React.createElement("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}},React.createElement("div",null,React.createElement("label",{style:LBL},"メーカー *"),React.createElement("input",{value:maker,onChange:e=>setMaker(e.target.value),placeholder:"例: サミー",style:II})),React.createElement("div",null,React.createElement("label",{style:LBL},"タイプ"),React.createElement("select",{value:type,onChange:e=>setType(e.target.value),style:{...SEL,padding:"8px 6px"}},["AT","ART","ボーナス","ノーマル"].map(t=>React.createElement("option",{key:t},t))))),React.createElement("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}},React.createElement("div",null,React.createElement("label",{style:LBL},"天井G数"),React.createElement("input",{type:"number",value:tenjo,onChange:e=>setTenjo(e.target.value),placeholder:"例: 700",style:II})),React.createElement("div",null,React.createElement("label",{style:LBL},"純増(枚/G)"),React.createElement("input",{type:"number",value:junzo,onChange:e=>setJunzo(e.target.value),placeholder:"例: 8.0",style:II}))),React.createElement("div",{style:{marginBottom:12}},React.createElement("label",{style:LBL},"導入時期"),React.createElement("select",{value:intro,onChange:e=>setIntro(e.target.value),style:{...SEL,padding:"8px 6px"}},["2026年新台","2025年新台","2024年新台","旧台","その他"].map(v=>React.createElement("option",{key:v},v)))),React.createElement("div",{style:{marginBottom:12}},React.createElement("label",{style:LBL},"タグ（カンマ区切り）"),React.createElement("input",{value:tags,onChange:e=>setTags(e.target.value),placeholder:"スマスロ,人気,高純増",style:II})),React.createElement("div",{style:{marginBottom:18}},React.createElement("label",{style:LBL},"スマスロ"),React.createElement("div",{style:{display:"flex",gap:8}},[true,false].map(v=>React.createElement("button",{key:String(v),onClick:()=>setSmaslo(v),style:{flex:1,padding:"8px 0",border:`1px solid ${smaslo===v?"#5e35b1":"#ddd"}`,borderRadius:4,background:smaslo===v?"#5e35b1":"#fff",color:smaslo===v?"#fff":"#666",cursor:"pointer",fontSize:13,fontWeight:smaslo===v?700:400}},v?"✓ スマスロ":"✗ 通常機")))),React.createElement("div",{style:{display:"flex",gap:10}},React.createElement("button",{onClick:onClose,style:{flex:1,padding:"11px 0",border:"1px solid #ddd",borderRadius:8,background:"#f5f5f5",color:"#666",cursor:"pointer"}},"キャンセル"),React.createElement("button",{onClick:save,disabled:!ok,style:{flex:2,padding:"11px 0",border:"none",borderRadius:8,background:ok?"linear-gradient(90deg,#5e35b1,#7c3aed)":"#ccc",color:"#fff",cursor:ok?"pointer":"default",fontSize:14,fontWeight:700}},"＋ 追加する"))))
+  );
+}
+
+// ─── 機種カード ─────────────────────────────────────────────────────────
+function MachineCard({m,custom,onSelect,managing,onHide,onDelete}){
+  const info=getMachineInfo(m,custom);
+  const maxEV=m.evTable?.length?Math.max(...m.evTable.map(r=>r.ev)):m.datasets?10648:null;
+  const isCustom=!!m._isCustom;
+  return(
+    React.createElement("div",{style:{
+        background:"#fff",border:"1px solid #ddd",borderRadius:8,padding:"12px 14px",
+        borderLeft:`3px solid ${info.isSmaSlo?"#5e35b1":"#9e9e9e"}`,
+        transition:"box-shadow .15s",
+        position:"relative",
+        cursor:managing?"default":"pointer",
+      },onClick:managing?undefined:()=>onSelect(m),onMouseEnter:e=>{if(!managing)e.currentTarget.style.boxShadow="0 2px 12px rgba(0,0,0,.12)";},onMouseLeave:e=>{e.currentTarget.style.boxShadow="none";}},managing&&(
+        React.createElement("div",{style:{position:"absolute",top:10,right:10,zIndex:20}},React.createElement("button",{onClick:e=>{e.stopPropagation();isCustom?onDelete(m.id):onHide(m.id);},style:{
+              padding:"6px 12px",fontSize:12,fontWeight:700,cursor:"pointer",
+              border:"1px solid",borderRadius:6,whiteSpace:"nowrap",
+              background:isCustom?"#fee2e2":"#fff3cd",
+              color:isCustom?"#dc2626":"#92400e",
+              borderColor:isCustom?"#fca5a5":"#fcd34d",
+            }},isCustom?"🗑️ 削除":"👁️ 非表示"))
+      ),React.createElement("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}},React.createElement("div",{style:{flex:1,minWidth:0,paddingRight:managing?70:0}},React.createElement("div",{style:{display:"flex",alignItems:"center",gap:5,marginBottom:3}},info.isSmaSlo&&React.createElement("span",{style:{fontSize:9,padding:"1px 5px",background:"#ede7f6",color:"#5e35b1",borderRadius:3,fontWeight:800,letterSpacing:.5}},"スマスロ"),isCustom&&React.createElement("span",{style:{fontSize:9,padding:"1px 5px",background:"#fef3c7",color:"#92400e",borderRadius:3,fontWeight:700}},"追加"),(custom?.rating||0)>0&&React.createElement("span",{style:{fontSize:11}},"⭐".repeat(custom.rating)),m.defaultStrategies&&React.createElement("span",{style:{fontSize:9,padding:"1px 5px",background:"#e8f5e9",color:"#2e7d32",borderRadius:3,fontWeight:700}},"狙い目あり")),React.createElement("div",{style:{fontSize:15,fontWeight:700,color:"#1a1a1a",wordBreak:"break-all"}},info.name),React.createElement("div",{style:{fontSize:11,color:"#888",marginTop:2}},info.maker,"/",info.type)),info.tenjo&&!managing&&React.createElement("div",{style:{textAlign:"center",marginLeft:10,flexShrink:0}},React.createElement("div",{style:{fontSize:9,color:"#888"}},"天井"),React.createElement("div",{style:{fontSize:17,fontWeight:900,color:"#5e35b1",fontFamily:"monospace"}},info.tenjo,"G"))),React.createElement("div",{style:{display:"flex",flexWrap:"wrap",gap:4,margin:"8px 0 6px"}},info.tags.slice(0,3).map(t=>React.createElement(Tag,{key:t,t:t}))),!managing&&(
+        React.createElement("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center"}},maxEV!=null?React.createElement("div",{style:{fontSize:11,color:"#0055cc"}},"最大EV:",React.createElement("span",{style:{fontWeight:700,fontFamily:"monospace"}},maxEV.toLocaleString(),"円")):React.createElement("div",{style:{fontSize:11,color:"#aaa"}},"データなし"),React.createElement("div",{style:{display:"flex",gap:5,alignItems:"center"}},custom?.memo&&React.createElement("span",{style:{fontSize:10,color:"#43a047"}},"📝"),custom?.sline&&React.createElement("span",{style:{fontSize:10,color:"#f57f17"}},"📌"),React.createElement("span",{style:{fontSize:11,color:"#bbb"}},"▶")))
+      ))
+  );
+}
+
+// ─── メインアプリ ────────────────────────────────────────────────────────
+function SlotMaster(){
+  const [view,setView]=useState("list");
+  const [selId,setSelId]=useState(null);
+  const [query,setQuery]=useState("");
+  const [smaSlo,setSmaSlo]=useState(false);
+  const [sortBy,setSortBy]=useState("default");
+  const [history,    setHistory]    =useState([]);
+  const [showH,      setShowH]      =useState(false);
+  const [customs,    setCustoms]    =useState({});
+  const [customMs,   setCustomMs]   =useState([]);   // ユーザー追加機種
+  const [hiddenIds,  setHiddenIds]  =useState([]);   // 非表示機種ID
+  const [managing,   setManaging]   =useState(false);
+  const [showAdd,    setShowAdd]    =useState(false);
+  const inputRef=useRef(null);
+
+  useEffect(()=>{
+    (async()=>{
+      try{const r=await window.storage.get("sm3-h");   if(r?.value)setHistory(JSON.parse(r.value));}catch{}
+      try{const r=await window.storage.get("sm3-c");   if(r?.value)setCustoms(JSON.parse(r.value));}catch{}
+      try{const r=await window.storage.get("sm3-cms"); if(r?.value)setCustomMs(JSON.parse(r.value));}catch{}
+      try{const r=await window.storage.get("sm3-hid"); if(r?.value)setHiddenIds(JSON.parse(r.value));}catch{}
+    })();
+  },[]);
+
+  async function saveCustom(id,data){const next={...customs,[id]:data};setCustoms(next);try{await window.storage.set("sm3-c",JSON.stringify(next));}catch{}}
+  async function saveHist(next){setHistory(next);try{await window.storage.set("sm3-h",JSON.stringify(next));}catch{}}
+
+  async function addCustomMachine(m){
+    const next=[...customMs,m];setCustomMs(next);
+    try{await window.storage.set("sm3-cms",JSON.stringify(next));}catch{}
+  }
+  async function deleteCustomMachine(id){
+    const next=customMs.filter(m=>m.id!==id);setCustomMs(next);
+    try{await window.storage.set("sm3-cms",JSON.stringify(next));}catch{}
+    const nc={...customs};delete nc[id];setCustoms(nc);
+    try{await window.storage.set("sm3-c",JSON.stringify(nc));}catch{}
+  }
+  async function hideMachine(id){
+    const next=[...hiddenIds,id];setHiddenIds(next);
+    try{await window.storage.set("sm3-hid",JSON.stringify(next));}catch{}
+  }
+  async function unhideAll(){
+    setHiddenIds([]);
+    try{await window.storage.set("sm3-hid",JSON.stringify([]));}catch{}
+  }
+
+  function doSearch(q){setQuery(q);if(q.trim().length>=2){const n=[q,...history.filter(h=>h!==q)].slice(0,10);saveHist(n);}}
+
+  // 全機種 = ビルトイン（非表示除く）+ カスタム追加
+  const allMachines=[
+    ...MACHINES.filter(m=>!hiddenIds.includes(m.id)),
+    ...customMs,
+  ];
+
+  const selectedMachine=allMachines.find(m=>m.id===selId);
+  if(view==="detail"&&selectedMachine) return (
+    React.createElement(DetailView,{m:selectedMachine,custom:customs[selId],onSaveCustom:saveCustom,onBack:()=>setView("list"),onHide:id=>{hideMachine(id);setView("list");},onDelete:id=>{deleteCustomMachine(id);setView("list");}})
+  );
+
+  const filtered=allMachines.filter(m=>{
+    const q=query.toLowerCase();
+    return(!q||m.name.includes(q)||m.kana?.includes(q)||m.maker.includes(q)||m.tags.some(t=>t.includes(q)))&&(!smaSlo||m.isSmaSlo);
+  }).sort((a,b)=>{
+    if(sortBy==="tenjo")return(a.tenjo||9999)-(b.tenjo||9999);
+    if(sortBy==="ev"){const ae=a.evTable?.length?Math.max(...a.evTable.map(r=>r.ev)):a.datasets?10648:0,be=b.evTable?.length?Math.max(...b.evTable.map(r=>r.ev)):b.datasets?10648:0;return be-ae;}
+    return 0;
+  });
+
+  return(
+    React.createElement("div",{style:{minHeight:"100vh",background:"#f0f0f0",fontFamily:"'Noto Sans JP','Hiragino Sans',sans-serif"}},React.createElement("link",{href:"https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700;900&display=swap",rel:"stylesheet"}),React.createElement("div",{style:{background:"#4a4a4a",color:"#fff",padding:"12px 14px",position:"sticky",top:0,zIndex:100}},React.createElement("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}},React.createElement("div",null,React.createElement("div",{style:{fontSize:18,fontWeight:900}},"🎰 スロ天DB"),React.createElement("div",{style:{fontSize:9,color:"rgba(255,255,255,.45)",letterSpacing:2}},"SLOT TENJO DATABASE")),React.createElement("div",{style:{fontSize:11,color:"rgba(255,255,255,.45)"}},allMachines.length,"機種")),React.createElement("div",{style:{position:"relative"}},React.createElement("span",{style:{position:"absolute",left:10,top:"50%",transform:"translateY(-50%)",fontSize:14,opacity:.4}},"🔍"),React.createElement("input",{ref:inputRef,type:"text",value:query,onChange:e=>doSearch(e.target.value),onFocus:()=>setShowH(true),onBlur:()=>setTimeout(()=>setShowH(false),150),placeholder:"機種名・メーカー・タグで検索…",style:{width:"100%",background:"rgba(255,255,255,.12)",border:"1px solid rgba(255,255,255,.2)",borderRadius:8,padding:"9px 30px 9px 32px",color:"#fff",fontSize:13,outline:"none",boxSizing:"border-box"}}),query&&React.createElement("button",{onClick:()=>setQuery(""),style:{position:"absolute",right:8,top:"50%",transform:"translateY(-50%)",background:"none",border:"none",color:"rgba(255,255,255,.5)",cursor:"pointer",fontSize:17}},"×"),showH&&history.length>0&&!query&&(
+            React.createElement("div",{style:{position:"absolute",top:"calc(100% + 4px)",left:0,right:0,background:"#fff",border:"1px solid #ddd",borderRadius:8,overflow:"hidden",zIndex:200,boxShadow:"0 4px 20px rgba(0,0,0,.2)"}},React.createElement("div",{style:{padding:"6px 12px",display:"flex",justifyContent:"space-between",background:"#f9f9f9",borderBottom:"1px solid #eee"}},React.createElement("span",{style:{fontSize:10,color:"#888"}},"検索履歴"),React.createElement("button",{onClick:()=>saveHist([]),style:{background:"none",border:"none",color:"#aaa",cursor:"pointer",fontSize:10}},"クリア")),history.map((h,i)=>(
+                React.createElement("div",{key:i,onClick:()=>{setQuery(h);setShowH(false);},style:{padding:"9px 14px",cursor:"pointer",fontSize:13,color:"#333",borderBottom:"1px solid #f0f0f0",display:"flex",gap:8,alignItems:"center"},onMouseEnter:e=>e.currentTarget.style.background="#f5f5f5",onMouseLeave:e=>e.currentTarget.style.background="transparent"},React.createElement("span",{style:{opacity:.4,fontSize:11}},"🕐"),h)
+              )))
+          ))),React.createElement("div",{style:{background:"#fff",borderBottom:"1px solid #e0e0e0",padding:"8px 12px",display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}},React.createElement("button",{onClick:()=>setSmaSlo(v=>!v),style:{padding:"5px 12px",borderRadius:20,fontSize:11,fontWeight:700,cursor:"pointer",border:`1px solid ${smaSlo?"#5e35b1":"#ddd"}`,background:smaSlo?"#ede7f6":"#fff",color:smaSlo?"#5e35b1":"#888"}},"⚡ スマスロのみ"),React.createElement("button",{onClick:()=>setShowAdd(true),style:{padding:"5px 12px",borderRadius:20,fontSize:11,fontWeight:700,cursor:"pointer",border:"1px solid #16a34a",background:"#f0fdf4",color:"#16a34a"}},"＋ 機種追加"),React.createElement("button",{onClick:()=>setManaging(v=>!v),style:{padding:"5px 12px",borderRadius:20,fontSize:11,fontWeight:700,cursor:"pointer",border:`1px solid ${managing?"#dc2626":"#ddd"}`,background:managing?"#fee2e2":"#fff",color:managing?"#dc2626":"#888"}},managing?"✓ 管理中":"⚙️ 管理"),managing&&hiddenIds.length>0&&(
+          React.createElement("button",{onClick:unhideAll,style:{padding:"5px 12px",borderRadius:20,fontSize:11,cursor:"pointer",border:"1px solid #f59e0b",background:"#fffbeb",color:"#92400e"}},"👁️ 非表示",hiddenIds.length,"件を再表示")
+        ),React.createElement("div",{style:{marginLeft:"auto",display:"flex",gap:5}},[["default","デフォ"],["tenjo","天井"],["ev","期待値"]].map(([v,l])=>(
+            React.createElement("button",{key:v,onClick:()=>setSortBy(v),style:{padding:"4px 10px",borderRadius:6,fontSize:11,cursor:"pointer",border:`1px solid ${sortBy===v?"#5e35b1":"#ddd"}`,background:sortBy===v?"#ede7f6":"#fff",color:sortBy===v?"#5e35b1":"#888"}},l,"順")
+          )))),managing&&(
+        React.createElement("div",{style:{background:"#fef2f2",borderBottom:"1px solid #fecaca",padding:"8px 14px",fontSize:12,color:"#991b1b",display:"flex",alignItems:"center",gap:8}},React.createElement("span",null,"⚠️ 管理モード："),React.createElement("span",{style:{color:"#dc2626",fontWeight:700}},"🗑️ 削除"),React.createElement("span",null,"= 追加した機種を完全削除"),React.createElement("span",{style:{color:"#92400e",fontWeight:700}},"👁️ 非表示"),React.createElement("span",null,"= ビルトイン機種を一覧から隠す"))
+      ),React.createElement("div",{style:{padding:"10px 10px 40px"}},React.createElement("div",{style:{fontSize:11,color:"#999",marginBottom:8}},filtered.length,"機種表示中",customMs.length>0?` （追加${customMs.length}機種含む）`:""),React.createElement("div",{style:{display:"flex",flexDirection:"column",gap:8}},filtered.map(m=>(
+            React.createElement(MachineCard,{key:m.id,m:m,custom:customs[m.id],onSelect:m=>{setSelId(m.id);setView("detail");},managing:managing,onHide:hideMachine,onDelete:deleteCustomMachine})
+          ))),filtered.length===0&&(
+          React.createElement("div",{style:{textAlign:"center",padding:40,color:"#aaa"}},React.createElement("div",{style:{fontSize:24,marginBottom:8}},"🔍"),React.createElement("div",null,"「",query,"」に一致する機種が見つかりません"))
+        )),React.createElement("div",{style:{textAlign:"center",fontSize:10,color:"#ccc",paddingBottom:20}},"期待値はあくまで目安です。店舗・設定・交換率により異なります。"),showAdd&&React.createElement(AddMachineModal,{onSave:addCustomMachine,onClose:()=>setShowAdd(false)}))
+  );
+}
+
+try{
+  ReactDOM.createRoot(document.getElementById('root'))
+    .render(React.createElement(SlotMaster,null));
+  document.getElementById('loading').style.display='none';
+  document.getElementById('root').style.display='block';
+}catch(e){
+  document.getElementById('loading').innerHTML=
+    '<div style="padding:20px;color:red;font-size:12px">⚠️ '+e.message+'</div>';
+}
+if('serviceWorker'in navigator){
+  navigator.serviceWorker.register('./sw.js');
+}
+</script>
+</body>
+</html>
